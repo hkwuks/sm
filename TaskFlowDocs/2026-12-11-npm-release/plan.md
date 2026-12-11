@@ -81,9 +81,10 @@
 真实 skill 与全局 CLI 不变；备份已迁移并哈希核对。
 
 ## Verification / Review
-- `npm ci`、`npm run typecheck` 和 `npm test`：通过；26 项测试通过。
+- `npm ci`、`npm run typecheck` 和 `npm test`：通过；27 项测试通过。
 - `npm pack`：5 个文件；临时前缀安装后 sm、sk、skillmgr --help 均通过。
 - 工作流 YAML 解析通过；版本标签匹配/不匹配两种情况均验证。
+- GitHub Windows CI 暴露原有短路径下目录重合未识别：默认路径现先解析物理路径；新增根目录别名回归测试，修复前失败、修复后通过。该修复保持既有目录安全要求，属于工作修订。
 - `npm audit --audit-level=high`：失败；skills@1.10.1 依赖 tar 7，存在高危公告，官方未提供修复版本。
 - 隔离验证 npm override 和打包依赖：用户安装后 tar 8.1.7 与 skills 的 ^7.5.22 范围不符，npm ls 报 invalid，不能视作解决方案。
 - GitHub 私有仓库分支保护 API：403，当前方案不支持。
@@ -91,6 +92,7 @@
 ## Change Log
 - v1: 记录用户对名称、发布触发和可见性的选择。
 - v1: 用户确认先完成所有准备和验证，npm 0.0.1 放到最后发布。
+- v1: CI 揭示物理路径别名漏检，按既有目录安全合同修复并增加回归测试。
 
 ## Follow-ups
 私有仓库受当前 GitHub 方案限制，main 保护无法启用。上游依赖高危漏洞未解决前，发布检查必须失败，暂不发布。

@@ -85,3 +85,12 @@ test('overlaps include a configured path and an existing legacy agent directory'
   await configureTarget(root,'codex',{directory:dir});
   assert.deepEqual(await effectiveOverlaps(root,await readManifest(root)),[['codex','claude',await fs.realpath(dir)]]);
 });
+
+test('overlaps resolve the physical path when the root is an alias', async t => {
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-alias-overlap-')); t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'root'), alias=path.join(base,'alias'), dir=path.join(root,'claude','skills');
+  await fs.mkdir(dir,{recursive:true}); await fs.symlink(root,alias,'junction');
+  const {configureTarget,readManifest,effectiveOverlaps}=await import('./skillmgr.mjs');
+  await configureTarget(alias,'codex',{directory:dir});
+  assert.deepEqual(await effectiveOverlaps(alias,await readManifest(alias)),[['codex','claude',await fs.realpath(dir)]]);
+});
