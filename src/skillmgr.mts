@@ -219,15 +219,39 @@ const samePhysical = (a: string,b: string) => process.platform === 'win32' ? a.t
 function groupKey(name: string, entry: SkillEntry) {
   return sha(Buffer.from(JSON.stringify([name, entry.source, entry.ref, entry.cli])));
 }
-async function sharedLocation(root: string, name: string, entry: SkillEntry) {
-  const key = groupKey(name, entry);
-  if (entry.sharedKey !== key) throw Error('共享记录无效，拒绝操作');
-  const manager = path.join(root, 'skill-manager'), store = path.join(manager, 'store'), group = path.join(store, key);
-  for (const p of [manager, store, group]) {
+function safeSharedName(name: string) {
+  const trimmed = name.replace(/\.+$/, '');
+  const base = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(trimmed) ? `skill-${trimmed}` : trimmed;
+  return base || 'skill';
+}
+function validSharedDirectory(name: unknown): name is string {
+  return typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name) && !name.endsWith('.') && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
+}
+async function allocateSharedDirectory(root: string, data: Manifest, name: string) {
+  const store = path.join(root, 'skill-manager', 'store');
+  for (const p of [path.dirname(store), store]) {
     const info = await assertNoLink(p);
     if (info && !info.isDirectory()) throw Error(`共享目录不是目录: ${p}`);
   }
-  return path.join(group, name);
+  const used = new Set(Object.values(data.groups ?? {}).map(group => {
+    if (!validSharedDirectory(group.directory)) throw Error('共享目录记录无效，请先迁移旧数据');
+    return group.directory.toLowerCase();
+  }));
+  try { for (const item of await fs.readdir(store)) used.add(item.toLowerCase()); }
+  catch (error) { if (!missing(error)) throw error; }
+  const base = safeSharedName(name);
+  let candidate = base;
+  for (let suffix = 2; used.has(candidate.toLowerCase()); suffix++) candidate = `${base}-${suffix}`;
+  return candidate;
+}
+async function sharedLocation(root: string, name: string, entry: SkillEntry) {
+  if (entry.sharedKey !== groupKey(name, entry) || !validSharedDirectory(entry.sharedDir)) throw Error('共享记录无效，请先迁移旧数据');
+  const manager = path.join(root, 'skill-manager'), store = path.join(manager, 'store'), canonical = path.join(store, entry.sharedDir);
+  for (const p of [manager, store, canonical]) {
+    const info = await assertNoLink(p);
+    if (info && !info.isDirectory()) throw Error(`共享目录不是目录: ${p}`);
+  }
+  return canonical;
 }
 async function inspectTarget(root: string, name: string, entry: SkillEntry, dest: string): Promise<{kind:'missing' | 'directory' | 'link'; content: Snapshot | null}> {
   const info = await statSafe(dest);
@@ -272,6 +296,7 @@ async function linkedRefs(root: string, data: Manifest, name: string, key: strin
   for (const [agent, entries] of Object.entries(data.entries)) {
     const entry = entries[name];
     if (!entry || entry.mode !== 'shared' || entry.sharedKey !== key) continue;
+    if (entry.sharedDir !== path.basename(canonical)) throw Error('共享目录记录不一致，拒绝操作');
     const dest = await targetPath(root, agent, name), info = await statSafe(dest);
     if (!info?.isSymbolicLink()) continue;
     const item = await inspectTarget(root, name, entry, dest);
@@ -286,7 +311,8 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
   const sharedKey = entry.sharedKey;
   if (!sharedKey) throw Error('共享记录缺失');
   const group = data.groups?.[sharedKey];
-  if (!group) throw Error('共享记录缺失');
+  if (!group || group.directory !== entry.sharedDir) throw Error('共享目录记录不一致，拒绝操作');
+  if (Object.entries(data.groups ?? {}).some(([key, other]) => key !== sharedKey && validSharedDirectory(other.directory) && other.directory.toLowerCase() === group.directory.toLowerCase())) throw Error('共享目录被多个来源占用，拒绝操作');
   const stored = await snapshot(canonical), before = await inspectTarget(root, name, entry, dest);
   if (stored === null ? group.baseline !== null : group.baseline === null || !same(stored, group.baseline)) throw Error('共享内容缺失或有本地修改，拒绝覆盖');
   if (before.kind === 'directory' && (entry.baseline === null || !same(before.content, entry.baseline))) throw Error('基线未知或本地有修改，拒绝覆盖');
@@ -356,7 +382,10 @@ export async function register(root: string, agent: string, name: string, source
     if (mode === 'shared') {
       entry.sharedKey = groupKey(name,entry);
       data.groups ??= {};
-      data.groups[entry.sharedKey] ??= {baseline:null,commit:null};
+      const group = data.groups[entry.sharedKey] ?? {baseline:null,commit:null,directory:await allocateSharedDirectory(root,data,name)};
+      if (!validSharedDirectory(group.directory)) throw Error('共享目录记录无效，请先迁移旧数据');
+      data.groups[entry.sharedKey] = group;
+      entry.sharedDir = group.directory;
     }
     await ensureNoCollision(root,data,agent,name,entry);
     if (entry.cli) await verifyCli(entry, options.getVersion);

@@ -50,7 +50,7 @@ sm
                            预览 → 确认 → 应用
 ```
 
-通过菜单或命令配置目标。清单和共享内容位于状态根目录下的 `skill-manager/`。不同 Agent 可以使用不同目录；共享链接或独立副本按登记的 skill 选择。如果多个 Agent 指向相同物理目录，sm 会提示重合。
+通过菜单或命令配置目标。清单和共享内容位于状态根目录下的 `skill-manager/`。共享内容使用 `store/sm` 这样的可读目录；同名但来源或版本不同的 skill 会使用 `store/sm-2` 这样的后缀。不同 Agent 可以使用不同目录；共享链接或独立副本按登记的 skill 选择。如果多个 Agent 指向相同物理目录，sm 会提示重合。共享更新显示的是已登记引用，可能不包含外部链接。
 
 ```powershell
 sm target codex --path 'D:\MySkills\codex\skills'
@@ -106,13 +106,15 @@ sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写�
 
 ## Agent skill
 
-仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。可通过 Vercel `skills` 从此公开仓库发现或安装：
+仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。配置好 sm 状态根目录和 Codex 目标目录后，可以登记并预览，再确认安装：
 
 ```sh
-npx skills add hkwuks/sm --skill sm
+sm add-source sm hkwuks/sm --agent codex
+sm diff sm --agent codex
+sm update sm --agent codex --apply
 ```
 
-按提示选择目标 Agent 和安装范围。该 skill 在仓库中维护，不包含在 npm 包中。
+将 `codex` 替换为已配置的目标 Agent。该 skill 在仓库中维护，不包含在 npm 包中。
 ## 开发
 
 ```sh

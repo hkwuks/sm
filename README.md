@@ -50,7 +50,7 @@ On Windows, use a path such as `D:\MySkills` for `--root`. If PowerShell blocks 
                           preview → confirm → apply
 ```
 
-Choose targets from the menu or configure them directly. The manifest and shared store live in `skill-manager/` under the state root. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap.
+Choose targets from the menu or configure them directly. The manifest and shared store live in `skill-manager/` under the state root. Shared content uses readable directories such as `store/sm`; another source or version with the same name gets a unique suffix such as `store/sm-2`. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap. Shared update reports cover registered references and may not include external links.
 
 ```sh
 sm target codex --path /absolute/path/to/codex/skills
@@ -106,13 +106,15 @@ sm does not traverse symlinks or junctions inside a skill. A directory lock prev
 
 ## Agent skill
 
-The repository includes a standalone `skills/sm/SKILL.md` for agents that use the CLI. Discover or install it from this public repository with Vercel `skills`:
+The repository includes a standalone `skills/sm/SKILL.md` for agents that use the CLI. After configuring your sm state root and Codex target, register and preview the skill, then install it with confirmation:
 
 ```sh
-npx skills add hkwuks/sm --skill sm
+sm add-source sm hkwuks/sm --agent codex
+sm diff sm --agent codex
+sm update sm --agent codex --apply
 ```
 
-Select the target agent and installation scope in the prompts. The skill is maintained in this repository and is not included in the npm package.
+Replace `codex` with your configured agent. The skill is maintained in this repository and is not included in the npm package.
 ## Develop
 
 ```sh
