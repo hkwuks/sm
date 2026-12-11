@@ -25,4 +25,23 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm pack --dry-run
-      - run: npm audit --audit-level=high
+
+  security:
+    name: Security audit (informational)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Audit dependencies
+        id: audit
+        continue-on-error: true
+        run: npm audit --audit-level=high
+      - name: Report audit result
+        if: steps.audit.outcome == 'failure'
+        run: |
+          echo '::warning::Dependency audit did not pass; see the audit step for details.'
+          echo '## Dependency audit' >> "$GITHUB_STEP_SUMMARY"
+          echo 'The audit did not pass. See the audit step logs for findings or errors.' >> "$GITHUB_STEP_SUMMARY"

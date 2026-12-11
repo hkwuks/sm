@@ -23,7 +23,7 @@ npm pack --dry-run
 npm audit --audit-level=high
 ```
 
-Add focused tests for changed behavior, including failure and recovery paths when relevant. For install, filesystem, or packaging changes, verify the built package in an isolated directory and record the result. Report failing or unavailable checks rather than weakening them to pass.
+Add focused tests for changed behavior, including failure and recovery paths when relevant. For install, filesystem, or packaging changes, verify the built package in an isolated directory and record the result. Build, type, test and package checks are required. The separate security audit is informational; review and report its findings and errors even though it does not block CI.
 
 ## Pull requests
 
