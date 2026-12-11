@@ -2,10 +2,11 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { getSupportedAgents } from 'skills';
+import type { AgentDefinition } from './types.mjs';
 
-const norm = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
-export async function externalLocks(directory, env = process.env, home = os.homedir(), definitions = getSupportedAgents()) {
-  const candidate = path.resolve(directory), list = new Set();
+const norm = (p: string) => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+export async function externalLocks(directory: string, env: NodeJS.ProcessEnv = process.env, home = os.homedir(), definitions: readonly AgentDefinition[] = getSupportedAgents()) {
+  const candidate = path.resolve(directory), list = new Set<string>();
   for (const definition of definitions) {
     if (definition.globalSkillsDir && norm(definition.globalSkillsDir) === norm(candidate)) {
       list.add(env.XDG_STATE_HOME ? path.join(env.XDG_STATE_HOME,'skills','.skill-lock.json') : path.join(home,'.agents','.skill-lock.json'));
@@ -21,11 +22,11 @@ export async function externalLocks(directory, env = process.env, home = os.home
   }
   return [...list];
 }
-export async function assertNotExternallyManaged(directory, name, env, home, definitions) {
+export async function assertNotExternallyManaged(directory: string, name: string, env?: NodeJS.ProcessEnv, home?: string, definitions?: readonly AgentDefinition[]) {
   for (const file of await externalLocks(directory, env, home, definitions)) {
     let text;
     try { text = await fs.readFile(file,'utf8'); }
-    catch (err) { if (err.code === 'ENOENT') continue; throw Error(`无法读取其他管理器的锁文件: ${file}`); }
+    catch (err) { if (err instanceof Error && 'code' in err && err.code === 'ENOENT') continue; throw Error(`无法读取其他管理器的锁文件: ${file}`); }
     let lock;
     try { lock = JSON.parse(text); } catch { throw Error(`其他管理器的锁文件无效，拒绝修改: ${file}`); }
     if (!lock || !lock.skills || typeof lock.skills !== 'object' || Array.isArray(lock.skills)) throw Error(`其他管理器的锁文件格式未知，拒绝修改: ${file}`);

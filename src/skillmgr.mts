@@ -12,41 +12,44 @@ import { parse as parseYaml } from 'yaml';
 import { resolveSource, installSkills, getSupportedAgents } from 'skills';
 import { targetRecord, verifyTarget, nestedPaths, resolvedDirectory } from './targets.mjs';
 import { assertNotExternallyManaged } from './ownership.mjs';
+import type { Manifest, SkillEntry, Snapshot, RegisterOptions, UpdateOptions, FetchSkill, VersionReader, StageResult, Log, Ask, TargetOptions } from './types.mjs';
 
 export const agents = ['codex', 'claude', 'dsh', 'opencode'];
 
 const uid = () => crypto.randomUUID();
-const missing = error => error?.code === 'ENOENT';
+const missing = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ENOENT';
 const namePattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const badKeys = new Set(['constructor', 'prototype', '__proto__']);
-const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-const output = text => console.log(text);
+const sha = (bytes: Uint8Array) => crypto.createHash('sha256').update(bytes).digest('hex');
+const output: Log = text => console.log(text);
+const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
-export function validateName(name) {
+export function validateName(name: string) {
   if (typeof name !== 'string' || !namePattern.test(name) || badKeys.has(name)) throw Error('无效的 skill 名称');
   return name;
 }
-export function nativeOwner(name) {
+export function nativeOwner(name: string) {
   if (name.startsWith('lark-')) return 'lark-cli：请先核实所属 CLI；官方共享规则要求使用 lark-cli update 同步更新';
   if (name === 'agent-browser') return 'agent-browser：skill 内容由已安装的 CLI 提供，请使用 agent-browser skills get';
   return null;
 }
-async function statSafe(p) { try { return await fs.lstat(p); } catch (err) { if (missing(err)) return null; throw err; } }
-async function assertNoLink(p) {
+async function statSafe(p: string) { try { return await fs.lstat(p); } catch (err) { if (missing(err)) return null; throw err; } }
+async function assertNoLink(p: string) {
   const s = await statSafe(p);
   if (s?.isSymbolicLink()) throw Error(`拒绝处理链接: ${p}`);
   return s;
 }
-export async function snapshot(dir) {
+export async function snapshot(dir: string) {
   const st = await assertNoLink(dir);
   if (!st) return null;
   if (!st.isDirectory()) throw Error(`不是目录: ${dir}`);
-  const files = {};
-  async function walk(base, rel = '') {
+  const files: Snapshot = {};
+  async function walk(base: string, rel = '') {
     for (const entry of await fs.readdir(base, { withFileTypes: true })) {
       const sub = rel ? `${rel}/${entry.name}` : entry.name;
       const full = path.join(base, entry.name);
       const info = await assertNoLink(full);
+      if (!info) throw Error(`文件在扫描期间消失: ${full}`);
       if (info.isDirectory()) await walk(full, sub);
       else if (info.isFile()) files[sub] = sha(await fs.readFile(full));
       else throw Error(`不支持的文件类型: ${full}`);
@@ -55,21 +58,21 @@ export async function snapshot(dir) {
   await walk(dir);
   return Object.fromEntries(Object.entries(files).sort(([a],[b]) => a.localeCompare(b)));
 }
-const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
-export async function agentDirectory(root, agent, data = null) {
+const same = (a: unknown,b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+export async function agentDirectory(root: string, agent: string, data: Manifest | null = null) {
   data ??= await readManifest(root);
-  if (Object.hasOwn(data.targets ?? {}, agent)) return verifyTarget(data.targets[agent]);
+  if (data.targets && Object.hasOwn(data.targets, agent)) return verifyTarget(data.targets[agent]);
   if (!agents.includes(agent)) throw Error('未知 Agent：请先配置安装目录');
   const agentDir = path.join(root, agent), base = path.join(agentDir, 'skills');
   if (!(await assertNoLink(agentDir))?.isDirectory() || !(await assertNoLink(base))?.isDirectory()) throw Error(`Agent skills 目录不存在: ${base}`);
   return base;
 }
-export async function targetPath(root, agent, name) {
+export async function targetPath(root: string, agent: string, name: string) {
   validateName(name);
   return path.join(await agentDirectory(root, agent), name);
 }
-const manifestPath = root => path.join(root, 'skill-manager', 'manifest.json');
-export async function readManifest(root) {
+const manifestPath = (root: string) => path.join(root, 'skill-manager', 'manifest.json');
+export async function readManifest(root: string): Promise<Manifest> {
   const file = manifestPath(root);
   const stat = await assertNoLink(file);
   if (!stat) return {version: 1, entries: {}};
@@ -77,7 +80,7 @@ export async function readManifest(root) {
   if (obj.version !== 1 || !obj.entries || typeof obj.entries !== 'object' || Array.isArray(obj.entries)) throw Error('无法识别的清单格式');
   return obj;
 }
-export async function saveManifest(root, data) {
+export async function saveManifest(root: string, data: Manifest) {
   const file = manifestPath(root), tmp = path.join(path.dirname(file), `.manifest-${uid()}.tmp`);
   await fs.mkdir(path.dirname(file), {recursive: true});
   try {
@@ -85,40 +88,40 @@ export async function saveManifest(root, data) {
     await fs.rename(tmp, file);
   } finally { await fs.rm(tmp, {force: true}); }
 }
-export async function withLock(root, fn) {
+export async function withLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
   const parent = path.dirname(manifestPath(root)), lock = path.join(parent, '.skillmgr-lock');
   await fs.mkdir(parent, {recursive: true});
-  try { await fs.mkdir(lock); } catch (err) { if (err.code === 'EEXIST') throw Error(`另一个操作正在运行或锁未清理: ${lock}`); throw err; }
+  try { await fs.mkdir(lock); } catch (err) { if (err instanceof Error && 'code' in err && err.code === 'EEXIST') throw Error(`另一个操作正在运行或锁未清理: ${lock}`); throw err; }
   try { return await fn(); } finally { await fs.rmdir(lock); }
 }
-function safeSource(source) {
+function safeSource(source: string) {
   if (!source || source.startsWith('-') || source.includes('\0')) throw Error('无效来源');
   try { const url = new URL(source); if (url.username || url.password || url.search) throw Error('来源地址不得包含凭据或查询参数'); }
-  catch (err) { if (err.message.includes('不得')) throw err; }
+  catch (err) { if (err instanceof Error && err.message.includes('不得')) throw err; }
   return source;
 }
-async function stageSkill(entry, name, stage) {
+async function stageSkill(entry: SkillEntry, name: string, stage: string): Promise<StageResult> {
   let source;
   try {
     source = await resolveSource(safeSource(entry.source), {cwd: stage, ...(entry.ref ? {ref: entry.ref} : {})});
-    const warnings = [];
-    const result = await installSkills(source, {cwd: stage, scope: 'project', skills: [name], agents: ['universal'], mode: 'copy', lockfile: false, telemetry: false, gitignore: false, duplicates: 'error', symlinks: 'reject', onWarning: w => warnings.push(w.message)});
+    const warnings: string[] = [];
+    const result = await installSkills(source, {cwd: stage, scope: 'project', skills: [name], agents: ['universal'], mode: 'copy', lockfile: false, telemetry: false, duplicates: 'error', symlinks: 'reject', onWarning: w => warnings.push(w.message)});
     if (warnings.length || result.failed.length) throw Error([...warnings, ...result.failed.map(e => e.message)].join('\n'));
     const dir = path.join(stage, '.agents', 'skills', name);
     if (!await snapshot(dir) || !(await statSafe(path.join(dir, 'SKILL.md')))?.isFile()) throw Error('来源中未找到预期 skill');
-    return {dir, commit: source.commit ?? null};
+    return {dir, commit: source.source.commit ?? null};
   } finally { if (source) await source.dispose(); }
 }
-export async function inStage(entry, name, fn, fetch = stageSkill) {
+export async function inStage<T>(entry: SkillEntry, name: string, fn: (stage: StageResult) => Promise<T>, fetch: FetchSkill = stageSkill): Promise<T> {
   const stage = await fs.mkdtemp(path.join(os.tmpdir(), 'skillmgr-'));
   try { const resolved = await fetch(entry, name, stage); return await fn(resolved); }
   finally { await fs.rm(stage, {recursive: true, force: true}); }
 }
-function changeList(before, after) {
+function changeList(before: Snapshot | null, after: Snapshot | null) {
   const paths = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])].sort();
   return paths.filter(p => before?.[p] !== after?.[p]).map(p => ({name: p, kind: !before?.[p] ? '新增' : !after?.[p] ? '删除' : '修改'}));
 }
-export async function showDiff(oldDir, newDir, before, after, details = true, log = output) {
+export async function showDiff(oldDir: string, newDir: string, before: Snapshot | null, after: Snapshot | null, details = true, log: Log = output) {
   const changes = changeList(before, after);
   if (!changes.length) { log('文件内容相同'); return; }
   for (const item of changes) {
@@ -130,18 +133,18 @@ export async function showDiff(oldDir, newDir, before, after, details = true, lo
     log(createTwoFilesPatch('当前/' + item.name, '上游/' + item.name, a.toString('utf8'), b.toString('utf8')));
   }
 }
-async function protectExternal(root,data,agent,name) {
+async function protectExternal(root: string,data: Manifest,agent: string,name: string) {
   const record = data.targets?.[agent];
   const physical = await agentDirectory(root,agent,data);
   const paths = new Set([physical, ...(record?.directory ? [record.directory] : [])]);
   for (const dir of paths) await assertNotExternallyManaged(dir,name);
 }
-function getEntry(data, agent, name) { return Object.hasOwn(data.entries, agent) && Object.hasOwn(data.entries[agent], name) ? data.entries[agent][name] : null; }
-export async function list(root, data, log = output) {
+function getEntry(data: Manifest, agent: string, name: string): SkillEntry | null { return Object.hasOwn(data.entries, agent) && Object.hasOwn(data.entries[agent], name) ? data.entries[agent][name] : null; }
+export async function list(root: string, data: Manifest, log: Log = output) {
   const knownAgents = [...new Set([...agents, ...Object.keys(data.targets ?? {})])];
   for (const agent of knownAgents) {
     let dir;
-    try { dir = await agentDirectory(root, agent, data); } catch (error) { log(`${agent}: ${error.message}`); continue; }
+    try { dir = await agentDirectory(root, agent, data); } catch (error) { log(`${agent}: ${errorMessage(error)}`); continue; }
     if (!(await statSafe(dir))) { log(`${agent}: 目录不存在`); continue; }
     for (const ent of (await fs.readdir(dir, {withFileTypes: true})).sort((a,b) => a.name.localeCompare(b.name))) {
       if (ent.name.startsWith('.') || (!ent.isDirectory() && !ent.isSymbolicLink())) continue;
@@ -150,7 +153,7 @@ export async function list(root, data, log = output) {
       if (ent.isSymbolicLink()) {
         if (entry?.mode === 'shared') {
           try { await inspectTarget(root, ent.name, entry, path.join(dir, ent.name)); label += ' [共享]'; }
-          catch (error) { label += ' [链接异常: ' + error.message + ']'; }
+          catch (error) { label += ' [链接异常: ' + errorMessage(error) + ']'; }
         } else {
           let related = null;
           if (!entry) {
@@ -167,28 +170,33 @@ export async function list(root, data, log = output) {
     }
   }
 }
-export async function declaredBins(dir) {
+function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
+function readDeclaredBins(value: unknown): unknown {
+  if (!isRecord(value) || !isRecord(value.metadata) || !isRecord(value.metadata.requires)) return undefined;
+  return value.metadata.requires.bins;
+}
+export async function declaredBins(dir: string): Promise<string[]> {
   const file = path.join(dir, 'SKILL.md');
   const info = await statSafe(file);
   if (!info) return [];
   const text = (await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, '');
   const match = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\s*\r?\n|\s*$)/);
   if (!match) return [];
-  const header = parseYaml(match[1]);
-  const bins = header?.metadata?.requires?.bins;
+  const header: unknown = parseYaml(match[1]);
+  const bins = readDeclaredBins(header);
   if (bins === undefined) return [];
   if (!Array.isArray(bins) || bins.some(x => typeof x !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(x))) throw Error('skill CLI 依赖声明无效');
   return [...new Set(bins)];
 }
-export async function verifyDeclaredCli(entry, dirs) {
+export async function verifyDeclaredCli(entry: SkillEntry, dirs: string[]) {
   const found = new Set();
   for (const dir of dirs) for (const bin of await declaredBins(dir)) found.add(bin);
   if (found.size && (!entry.cli || found.size !== 1 || !found.has(entry.cli.name) || !entry.ref))
     throw Error('skill 声明依赖 CLI: ' + [...found].join(', ') + '；需要已验证的 CLI 版本与来源 ref，无法确定时禁止通用更新');
 }
-function readCliVersion(cli) {
+function readCliVersion(cli: string): Promise<string> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(cli)) throw Error('CLI 名称无效');
-  return new Promise((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     const win = process.platform === 'win32';
     const command = win ? 'powershell.exe' : cli;
     const args = win ? ['-NoLogo','-NoProfile','-NonInteractive','-Command', `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $cmd = Get-Command -Name '${cli}' -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source; & $cmd --version`] : ['--version'];
@@ -201,17 +209,17 @@ function readCliVersion(cli) {
     child.on('close', code => { clearTimeout(timer); if (code !== 0) reject(Error(`无法读取 ${cli} 版本: ${errout.trim()}`)); else resolve(out.trim()); });
   });
 }
-export async function verifyCli(entry, getVersion = readCliVersion) {
+export async function verifyCli(entry: SkillEntry, getVersion: VersionReader = readCliVersion) {
   if (!entry.cli) return;
   const text = await getVersion(entry.cli.name);
   const match = text.match(/\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/);
   if (!match || match[0] !== entry.cli.version) throw Error(`${entry.cli.name} 版本不匹配：要求 ${entry.cli.version}，实际 ${text || '未知'}`);
 }
-const samePhysical = (a,b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
-function groupKey(name, entry) {
+const samePhysical = (a: string,b: string) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+function groupKey(name: string, entry: SkillEntry) {
   return sha(Buffer.from(JSON.stringify([name, entry.source, entry.ref, entry.cli])));
 }
-async function sharedLocation(root, name, entry) {
+async function sharedLocation(root: string, name: string, entry: SkillEntry) {
   const key = groupKey(name, entry);
   if (entry.sharedKey !== key) throw Error('共享记录无效，拒绝操作');
   const manager = path.join(root, 'skill-manager'), store = path.join(manager, 'store'), group = path.join(store, key);
@@ -221,7 +229,7 @@ async function sharedLocation(root, name, entry) {
   }
   return path.join(group, name);
 }
-async function inspectTarget(root, name, entry, dest) {
+async function inspectTarget(root: string, name: string, entry: SkillEntry, dest: string): Promise<{kind:'missing' | 'directory' | 'link'; content: Snapshot | null}> {
   const info = await statSafe(dest);
   if (!info) return {kind:'missing', content:null};
   if (!info.isSymbolicLink()) return {kind:'directory', content:await snapshot(dest)};
@@ -233,7 +241,7 @@ async function inspectTarget(root, name, entry, dest) {
   if (!samePhysical(actual, expected)) throw Error(`共享链接目标已改变: ${dest}`);
   return {kind:'link', content:await snapshot(shared)};
 }
-export async function sameDestinationPeers(root, data, agent, name) {
+export async function sameDestinationPeers(root: string, data: Manifest, agent: string, name: string) {
   const dest = await targetPath(root,agent,name), peers=[];
   for (const other of new Set([...agents,...Object.keys(data.targets ?? {})])) {
     if (other === agent) continue;
@@ -244,11 +252,11 @@ export async function sameDestinationPeers(root, data, agent, name) {
   }
   return peers.sort();
 }
-async function reportDestinationPeers(root,data,agent,name) {
+async function reportDestinationPeers(root: string,data: Manifest,agent: string,name: string) {
   const peers=await sameDestinationPeers(root,data,agent,name);
   if (peers.length) output(`注意：${peers.join(', ')} 也配置为同一目录，可能同时读取该 skill。`);
 }
-async function ensureNoCollision(root, data, agent, name, entry) {
+async function ensureNoCollision(root: string, data: Manifest, agent: string, name: string, entry: SkillEntry) {
   const dest = await targetPath(root, agent, name), conflicts = [];
   for (const [other, entries] of Object.entries(data.entries)) {
     if (other === agent || !Object.hasOwn(entries,name)) continue;
@@ -259,8 +267,8 @@ async function ensureNoCollision(root, data, agent, name, entry) {
   }
   if (conflicts.length) throw Error(`目标目录与 ${conflicts.join(', ')} 相同，不能保持独立或不同来源版本`);
 }
-async function linkedRefs(root, data, name, key, canonical) {
-  const refs = [];
+async function linkedRefs(root: string, data: Manifest, name: string, key: string | undefined, canonical: string) {
+  const refs: Array<{agent:string;dest:string}> = [];
   for (const [agent, entries] of Object.entries(data.entries)) {
     const entry = entries[name];
     if (!entry || entry.mode !== 'shared' || entry.sharedKey !== key) continue;
@@ -272,15 +280,17 @@ async function linkedRefs(root, data, name, key, canonical) {
   }
   return refs.sort((a,b) => a.agent.localeCompare(b.agent));
 }
-async function updateShared(root, data, agent, name, entry, dest, opts) {
+async function updateShared(root: string, data: Manifest, agent: string, name: string, entry: SkillEntry, dest: string, opts: UpdateOptions) {
   await ensureNoCollision(root, data, agent, name, entry);
   const canonical = await sharedLocation(root, name, entry);
-  const group = data.groups?.[entry.sharedKey];
+  const sharedKey = entry.sharedKey;
+  if (!sharedKey) throw Error('共享记录缺失');
+  const group = data.groups?.[sharedKey];
   if (!group) throw Error('共享记录缺失');
   const stored = await snapshot(canonical), before = await inspectTarget(root, name, entry, dest);
   if (stored === null ? group.baseline !== null : group.baseline === null || !same(stored, group.baseline)) throw Error('共享内容缺失或有本地修改，拒绝覆盖');
   if (before.kind === 'directory' && (entry.baseline === null || !same(before.content, entry.baseline))) throw Error('基线未知或本地有修改，拒绝覆盖');
-  const refs = await linkedRefs(root, data, name, entry.sharedKey, canonical);
+  const refs = await linkedRefs(root, data, name, sharedKey, canonical);
   return inStage(entry, name, async ({dir, commit}) => {
     const remote = await snapshot(dir);
     await verifyDeclaredCli(entry, [dir, ...(before.content ? [dest] : [])]);
@@ -302,7 +312,7 @@ async function updateShared(root, data, agent, name, entry, dest, opts) {
       await fs.cp(dir,next,{recursive:true,errorOnExist:true,force:false});
       const now = await inspectTarget(root,name,entry,dest);
       if (!same(await snapshot(next),remote) || !same(await snapshot(canonical),stored) || now.kind !== before.kind || !same(now.content,before.content)) throw Error('文件在预览期间改变，取消更新');
-      const nowRefs = await linkedRefs(root,data,name,entry.sharedKey,canonical);
+      const nowRefs = await linkedRefs(root,data,name,sharedKey,canonical);
       if (JSON.stringify(nowRefs) !== JSON.stringify(refs)) throw Error('共享引用在预览期间改变，取消更新');
       await ensureNoCollision(root,data,agent,name,entry);
       for (const ref of refs) await protectExternal(root,data,ref.agent,name);
@@ -330,7 +340,7 @@ async function updateShared(root, data, agent, name, entry, dest, opts) {
   }, opts.fetch);
 }
 
-export async function register(root, agent, name, source, options = {}, fetch) {
+export async function register(root: string, agent: string, name: string, source: string, options: RegisterOptions = {}, fetch?: FetchSkill) {
   const owner = nativeOwner(name);
   if (owner) throw Error(`该 skill 由 CLI 维护，禁止通过通用来源覆盖。${owner}`);
   safeSource(source);
@@ -342,7 +352,7 @@ export async function register(root, agent, name, source, options = {}, fetch) {
     await protectExternal(root,data,agent,name);
     const mode = options.mode ?? 'shared';
     if (!['shared','copy'].includes(mode)) throw Error('模式必须为 shared 或 copy');
-    const entry = {source, ref: options.ref ?? null, cli: options.cli ? {name: options.cli, version: options.cliVersion} : null, baseline: null, mode};
+    const entry: SkillEntry = {source, ref: options.ref ?? null, cli: options.cli && options.cliVersion ? {name: options.cli, version: options.cliVersion} : null, baseline: null, mode};
     if (mode === 'shared') {
       entry.sharedKey = groupKey(name,entry);
       data.groups ??= {};
@@ -370,7 +380,7 @@ async function confirmation() {
   try { return (await rl.question('确认按以上差异更新？输入 yes 继续: ')).trim().toLowerCase() === 'yes'; }
   finally { rl.close(); }
 }
-export async function update(root, agent, name, opts = {}) {
+export async function update(root: string, agent: string, name: string, opts: UpdateOptions = {}) {
   if (nativeOwner(name)) throw Error(`该 skill 由 CLI 维护，禁止通用更新：${nativeOwner(name)}`);
   const action = async () => {
     const data = await readManifest(root), dest = await targetPath(root, agent, name), entry = getEntry(data, agent, name);
@@ -413,7 +423,7 @@ export async function update(root, agent, name, opts = {}) {
   };
   return opts.apply ? withLock(root, action) : action();
 }
-export async function effectiveOverlaps(root,data) {
+export async function effectiveOverlaps(root: string,data: Manifest): Promise<string[][]> {
   const items=[];
   for (const agent of new Set([...agents,...Object.keys(data.targets ?? {})])) {
     try { items.push({agent,dir:await agentDirectory(root,agent,data)}); }
@@ -424,7 +434,7 @@ export async function effectiveOverlaps(root,data) {
     if(samePhysical(items[i].dir,items[j].dir)) result.push([items[i].agent,items[j].agent,items[i].dir]);
   return result;
 }
-export async function configureTarget(root, agent, options) {
+export async function configureTarget(root: string, agent: string, options: TargetOptions) {
   const record = await targetRecord(agent, options);
   return withLock(root, async () => {
     const data = await readManifest(root);
@@ -446,22 +456,22 @@ export async function configureTarget(root, agent, options) {
     for (const [a,b,dir] of overlaps) output(`注意：${a} 和 ${b} 共用目录 ${dir}，不能在此目录保持独立版本。`);
   });
 }
-export async function showTargets(root, log = output) {
+export async function showTargets(root: string, log: Log = output) {
   const data = await readManifest(root);
   const names = [...new Set([...agents, ...Object.keys(data.targets ?? {})])];
   for (const agent of names) {
     try {
       const dir = await agentDirectory(root, agent, data);
       log(`${agent}: ${dir} (${data.targets?.[agent]?.kind ?? '原有目录'})`);
-    } catch (error) { log(`${agent}: ${error.message}`); }
+    } catch (error) { log(`${agent}: ${errorMessage(error)}`); }
   }
   for (const [a,b,dir] of await effectiveOverlaps(root,data)) log(`注意：${a} 和 ${b} 共用目录 ${dir}，不能保持独立版本。`);
 }
-export function configFile(env = process.env) {
+export function configFile(env: NodeJS.ProcessEnv = process.env) {
   const base = env.SKILLMGR_CONFIG_HOME || (process.platform === 'win32' ? env.APPDATA : env.XDG_CONFIG_HOME) || path.join(os.homedir(), '.config');
   return path.join(base, 'skillmgr', 'config.json');
 }
-export async function configuredRoot(env = process.env) {
+export async function configuredRoot(env: NodeJS.ProcessEnv = process.env) {
   if (env.SKILLMGR_ROOT) return path.resolve(env.SKILLMGR_ROOT);
   const file = configFile(env);
   const st = await assertNoLink(file);
@@ -470,7 +480,7 @@ export async function configuredRoot(env = process.env) {
   if (config.version !== 1 || typeof config.root !== 'string' || !path.isAbsolute(config.root)) throw Error('配置无效，请检查 ' + file);
   return config.root;
 }
-export async function init(rootArg, env = process.env) {
+export async function init(rootArg: string | undefined, env: NodeJS.ProcessEnv = process.env) {
   if (!rootArg) throw Error('初始化需要 --root <LLMConfig 目录>');
   const root = path.resolve(rootArg);
   const rootStat = await statSafe(root);
@@ -486,7 +496,9 @@ export async function init(rootArg, env = process.env) {
   await fs.writeFile(file, JSON.stringify({version:1,root}, null, 2) + '\n', {flag:'wx'});
   output('已配置目录: ' + root);
 }
-export async function interactive(root, ask, initialAction = null, deps = {list, register, update, readManifest, configureTarget, showTargets}, log = output) {
+export type InteractiveAction = 'list' | 'add' | 'check' | 'diff' | 'update' | 'targets';
+export interface InteractiveDeps { list: typeof list; register: typeof register; update: typeof update; readManifest: typeof readManifest; configureTarget: typeof configureTarget; showTargets: typeof showTargets }
+export async function interactive(root: string, ask: Ask, initialAction: InteractiveAction | null = null, deps: InteractiveDeps = {list, register, update, readManifest, configureTarget, showTargets}, log: Log = output) {
   async function selectAgent() {
     const configured = await deps.readManifest(root);
     const options = [...new Set([...agents, ...Object.keys(configured.targets ?? {})])];
@@ -514,7 +526,7 @@ export async function interactive(root, ask, initialAction = null, deps = {list,
     if (!Number.isInteger(n) || n < 1 || n > items.length) throw Error('无效的 skill 序号');
     return items[n - 1];
   }
-  async function run(action) {
+  async function run(action: InteractiveAction) {
     if (action === 'list') return deps.list(root, await deps.readManifest(root), log);
     if (action === 'targets') {
       await deps.showTargets(root, log);
@@ -544,7 +556,7 @@ export async function interactive(root, ask, initialAction = null, deps = {list,
     if (action === 'check') {
       const data = await deps.readManifest(root), errors = []; let count = 0;
       for (const [agent, entries] of Object.entries(data.entries)) for (const name of Object.keys(entries)) {
-        count++; try { await deps.update(root, agent, name, {details:false}); } catch (err) { errors.push(`${agent}/${name}: ${err.message}`); }
+        count++; try { await deps.update(root, agent, name, {details:false}); } catch (err) { errors.push(`${agent}/${name}: ${errorMessage(err)}`); }
       }
       if (!count) log('还没有登记来源，请先选择添加。');
       if (errors.length) log(errors.join('\n'));
@@ -560,18 +572,19 @@ export async function interactive(root, ask, initialAction = null, deps = {list,
     log('\nSkill 管理\n  1. 查看列表\n  2. 添加来源\n  3. 检查更新\n  4. 查看差异\n  5. 更新 skill\n  6. 管理安装目录\n  0. 退出');
     const answer = (await ask('请选择: ')).trim();
     if (!answer || answer === '0') return;
-    const action = ({'1':'list','2':'add','3':'check','4':'diff','5':'update','6':'targets'})[answer];
+    const actions: Record<string, InteractiveAction> = {'1':'list','2':'add','3':'check','4':'diff','5':'update','6':'targets'};
+    const action = actions[answer];
     if (!action) { log('请输入 0 到 6。'); continue; }
-    try { await run(action); } catch (err) { log('错误: ' + err.message); }
+    try { await run(action); } catch (err) { log('错误: ' + errorMessage(err)); }
   }
 }
-async function openMenu(root, action) {
+async function openMenu(root: string, action?: InteractiveAction) {
   if (!process.stdin.isTTY) throw Error('交互菜单需要终端，请使用 --help 查看参数形式');
   const rl = createInterface({input:process.stdin, output:process.stdout});
   try { await interactive(root, q => rl.question(q), action); } finally { rl.close(); }
 }
 
-export async function main(args = process.argv.slice(2)) {
+export async function main(args: string[] = process.argv.slice(2)) {
   const {values, positionals} = parseArgs({args, allowPositionals: true, strict: true, options: {root:{type:'string'}, agent:{type:'string'}, apply:{type:'boolean'}, ref:{type:'string'}, cli:{type:'string'}, 'cli-version':{type:'string'}, path:{type:'string'}, scope:{type:'string'}, project:{type:'string'}, mode:{type:'string'}, help:{type:'boolean'}}});
   const [rawAction, name, source] = positionals;
   const action = ({ls:'list', add:'add-source', c:'check', up:'update'})[rawAction] ?? rawAction;
@@ -580,19 +593,23 @@ export async function main(args = process.argv.slice(2)) {
   const root = values.root ? path.resolve(values.root) : await configuredRoot();
   if (!action) return openMenu(root);
   if (action === 'add-source' && !name) return openMenu(root, 'add');
-  if (['diff', 'update'].includes(action) && !name) return openMenu(root, action);
+  if ((action === 'diff' || action === 'update') && !name) return openMenu(root, action);
   if (action === 'agents' && positionals.length === 1) { for (const item of getSupportedAgents()) output(`${item.id}: ${item.name}`); return; }
   if (action === 'targets' && positionals.length === 1) return showTargets(root);
   if (action === 'target' && name && positionals.length === 2) return configureTarget(root, name, {directory: values.path, scope: values.scope, project: values.project});
   if (action === 'list' && positionals.length === 1) return list(root, await readManifest(root));
-  if (action === 'add-source' && name && source && positionals.length === 3 && values.agent) return register(root, values.agent, validateName(name), source, {ref: values.ref, cli: values.cli, cliVersion: values['cli-version'], mode: values.mode});
+  if (action === 'add-source' && name && source && positionals.length === 3 && values.agent) {
+    const mode = values.mode;
+    if (mode !== undefined && mode !== 'shared' && mode !== 'copy') throw Error('模式必须为 shared 或 copy');
+    return register(root, values.agent, validateName(name), source, {ref: values.ref, cli: values.cli, cliVersion: values['cli-version'], mode});
+  }
   if (action === 'check' && positionals.length <= 2) {
     const data = await readManifest(root), errors = [];
     let count = 0;
     for (const [agent, items] of Object.entries(data.entries)) for (const skill of Object.keys(items)) {
       if (values.agent && agent !== values.agent || name && skill !== name) continue;
       count++;
-      try { await update(root, agent, validateName(skill), {details: false}); } catch (err) { errors.push(`${agent}/${skill}: ${err.message}`); }
+      try { await update(root, agent, validateName(skill), {details: false}); } catch (err) { errors.push(`${agent}/${skill}: ${errorMessage(err)}`); }
     }
     if (!count) throw Error('没有匹配的已登记 skill');
     if (errors.length) throw Error(errors.join('\n'));
@@ -601,11 +618,11 @@ export async function main(args = process.argv.slice(2)) {
   if (['diff','update'].includes(action) && name && values.agent && positionals.length === 2) return update(root, values.agent, validateName(name), {apply: action === 'update' && values.apply});
   throw Error('参数错误，使用 --help 查看用法');
 }
-export async function isEntrypoint(argvPath, moduleUrl = import.meta.url) {
+export async function isEntrypoint(argvPath: string | undefined, moduleUrl = import.meta.url) {
   if (!argvPath) return false;
   try { return (await fs.realpath(argvPath)) === (await fs.realpath(fileURLToPath(moduleUrl))); }
   catch { return false; }
 }
 if (await isEntrypoint(process.argv[1])) {
-  main().catch(error => { console.error(`错误: ${error.message}`); process.exitCode = 1; });
+  main().catch(error => { console.error(`错误: ${errorMessage(error)}`); process.exitCode = 1; });
 }

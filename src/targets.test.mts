@@ -28,7 +28,7 @@ test('agent target can be configured without rewriting user skill data', async t
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-config-test-')); t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const custom=path.join(root,'chosen'); await fs.mkdir(custom); await fs.writeFile(path.join(custom,'untouched'),'data');
   await configureTarget(root,'codex',{directory:custom});
-  const m=await readManifest(root); assert.equal(m.targets.codex.resolved,await fs.realpath(custom));
+  const m=await readManifest(root); assert.ok(m.targets); assert.equal(m.targets.codex.resolved,await fs.realpath(custom));
   assert.equal(await targetPath(root,'codex','demo'),path.join(await fs.realpath(custom),'demo'));
   assert.equal(await fs.readFile(path.join(custom,'untouched'),'utf8'),'data');
 });

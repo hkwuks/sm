@@ -1,11 +1,12 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import type { InteractiveDeps } from './skillmgr.mjs';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { snapshot, register, update, readManifest, verifyCli, withLock, targetPath, nativeOwner, init, configuredRoot, configFile, isEntrypoint, interactive, list } from './skillmgr.mjs';
 
-async function fixture(t) {
+async function fixture(t: TestContext) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'skillmgr-test-'));
   t.after(() => fs.rm(base, {recursive:true, force:true}));
   const root = path.join(base, 'repo'), source = path.join(base, 'source', 'demo');
@@ -15,7 +16,7 @@ async function fixture(t) {
   await fs.mkdir(path.join(source,'scripts'));
   await fs.writeFile(path.join(source,'scripts','demo.js'),'one');
   const fetch = async () => ({dir: source, commit: 'abc'});
-  const dest = agent => path.join(root,agent,'skills','demo');
+  const dest = (agent: string) => path.join(root,agent,'skills','demo');
   return {base,root,source,fetch,dest};
 }
 
@@ -31,7 +32,9 @@ test('per-agent update, preview, local changes and full file tree', async t => {
   await fs.writeFile(path.join(dest('codex'),'SKILL.md'),'local edit');
   await assert.rejects(update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true}),/本地有修改/);
   assert.equal(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),'local edit');
-  assert.equal((await snapshot(dest('claude')))['scripts/demo.js'],undefined);
+  const current = await snapshot(dest('claude'));
+  assert.ok(current);
+  assert.equal(current['scripts/demo.js'],undefined);
 });
 
 test('unknown baseline blocks overwrite and cancel preserves original', async t => {
@@ -57,7 +60,9 @@ test('failed manifest save rolls back and writer lock prevents concurrency', asy
 
 test('CLI managed skills and exact version bindings are protected', async t => {
   const {root,fetch} = await fixture(t);
-  assert.match(nativeOwner('lark-doc'),/lark-cli/); assert.match(nativeOwner('agent-browser'),/agent-browser/);
+  const lark = nativeOwner('lark-doc'), browser = nativeOwner('agent-browser');
+  assert.ok(lark); assert.ok(browser);
+  assert.match(lark,/lark-cli/); assert.match(browser,/agent-browser/);
   await assert.rejects(register(root,'codex','lark-doc','repo',{},fetch),/CLI 维护/);
   await assert.rejects(register(root,'codex','demo','repo',{mode:'copy',cli:'fake',cliVersion:'1.2.3'},fetch),/--ref/);
   await register(root,'codex','demo','repo',{mode:'copy',cli:'fake',cliVersion:'1.2.3',ref:'v1.2.3',getVersion:async()=> 'fake 1.2.3'},fetch);
@@ -103,17 +108,17 @@ test('entrypoint comparison follows filesystem links and works when installed', 
 });
 
 test('interactive menu selects target and requires update confirmation', async () => {
-  const answers=['5','1','no','0']; let target; const messages=[];
-  const deps={readManifest:async()=>({entries:{codex:{demo:{}}}}), update:async(root,agent,name,opts)=>{target={agent,name,apply:opts.apply,confirmed:await opts.confirm()}}, list:async()=>{},register:async()=>{}};
-  await interactive('root', async()=>answers.shift(), null, deps, x=>messages.push(x));
+  const answers=['5','1','no','0']; let target: unknown; const messages: string[]=[];
+  const deps: InteractiveDeps={readManifest:async()=>({version:1,entries:{codex:{demo:{source:'fake',ref:null,cli:null,baseline:null}}}}), update:async(_root,agent,name,opts={})=>{assert.ok(opts.confirm);target={agent,name,apply:opts.apply,confirmed:await opts.confirm()}}, list:async()=>{},register:async()=>{},configureTarget:async()=>{},showTargets:async()=>{}};
+  await interactive('root', async()=>{const answer=answers.shift(); if(answer===undefined) throw Error('缺少测试输入'); return answer;}, null, deps, x=>messages.push(x));
   assert.deepEqual(target,{agent:'codex',name:'demo',apply:true,confirmed:false});
   assert.ok(messages.some(x=>x.includes('Skill 管理')));
 });
 
 test('interactive add collects short selections and optional CLI version', async () => {
-  const answers=['2','demo','owner/repo','c','demo-cli','1.2.3','v1.2.3']; let received;
-  const deps={list:async()=>{},readManifest:async()=>({entries:{}}),update:async()=>{},register:async(...args)=>{received=args}};
-  await interactive('root', async()=>answers.shift(), 'add', deps, ()=>{});
+  const answers=['2','demo','owner/repo','c','demo-cli','1.2.3','v1.2.3']; let received: unknown;
+  const deps: InteractiveDeps={list:async()=>{},readManifest:async()=>({version:1,entries:{}}),update:async()=>{},register:async(...args)=>{received=args},configureTarget:async()=>{},showTargets:async()=>{}};
+  await interactive('root', async()=>{const answer=answers.shift(); if(answer===undefined) throw Error('缺少测试输入'); return answer;}, 'add', deps, ()=>{});
   assert.deepEqual(received,['root','claude','demo','owner/repo',{cli:'demo-cli',cliVersion:'1.2.3',ref:'v1.2.3',mode:'copy'}]);
 });
 test('default shared mode links agents and updates the common content', async t => {
@@ -125,7 +130,7 @@ test('default shared mode links agents and updates the common content', async t 
   assert.equal((await fs.lstat(dest('codex'))).isSymbolicLink(),true);
   assert.equal((await fs.lstat(dest('claude'))).isSymbolicLink(),true);
   assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
-  const lines=[]; await list(root,await readManifest(root),line=>lines.push(line));
+  const lines: string[]=[]; await list(root,await readManifest(root),line=>lines.push(line));
   assert.equal(lines.filter(line=>line.includes('demo') && line.includes('[共享]')).length,2);
   await fs.writeFile(path.join(source,'SKILL.md'),'shared version two');
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
@@ -161,9 +166,9 @@ test('same physical target rejects independent copies or a different source', as
   assert.equal((await fs.lstat(path.join(dir,'demo'))).isSymbolicLink(),true);
 });
 test('interactive target configuration supports Vercel project paths', async () => {
-  const answers=['6','1','3',path.resolve('project'),'0']; let selected; const messages=[];
-  const deps={readManifest:async()=>({entries:{}}), showTargets:async()=>{}, list:async()=>{}, register:async()=>{}, update:async()=>{}, configureTarget:async(...args)=>{selected=args}};
-  await interactive('root',async()=>answers.shift(),null,deps,line=>messages.push(line));
+  const answers=['6','1','3',path.resolve('project'),'0']; let selected: unknown; const messages: string[]=[];
+  const deps: InteractiveDeps={readManifest:async()=>({version:1,entries:{}}), showTargets:async()=>{}, list:async()=>{}, register:async()=>{}, update:async()=>{}, configureTarget:async(...args)=>{selected=args}};
+  await interactive('root',async()=>{const answer=answers.shift(); if(answer===undefined) throw Error('缺少测试输入'); return answer;},null,deps,line=>messages.push(line));
   assert.deepEqual(selected,['root','codex',{scope:'project',project:path.resolve('project')}]);
   assert.ok(messages.some(line=>line.includes('管理安装目录')));
 });
@@ -193,6 +198,6 @@ test('unregistered agent sharing a physical directory is correctly labeled', asy
   await configureTarget(root,'codex',{directory:dir}); await configureTarget(root,'opencode',{directory:dir});
   await register(root,'codex','demo','fake',{},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
-  const output=[]; await list(root,await readManifest(root),s=>output.push(s));
+  const output: string[]=[]; await list(root,await readManifest(root),s=>output.push(s));
   assert.ok(output.some(s=>s.startsWith('opencode') && s.includes('与 codex 共用目录')));
 });

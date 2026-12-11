@@ -7,10 +7,13 @@ Node.js 命令行工具：保留每个 Agent 独立的 skill 目录；使用固�
 要求 Node.js 22.20 或更新，以及可访问 npm 的网络。在本工具目录执行：
 
 ```powershell
+npm ci
 npm install -g .
 sm init --root 'D:\MySkills'
 sk
 ```
+
+开发时可运行 `npm run typecheck` 和 `npm test`；打包时自动将 TypeScript 编译为 JavaScript。
 
 也可以安装 npm 包文件：`npm install -g <包文件路径>`。Windows 如 PowerShell 禁止执行脚本，可用 `skillmgr.cmd`。卸载命令：`npm uninstall -g agent-skill-manager`。
 
