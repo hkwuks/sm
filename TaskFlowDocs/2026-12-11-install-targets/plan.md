@@ -195,3 +195,8 @@
 
 ## Capability Contributions
 - [Plan] `agent-skills:planning-and-task-breakdown` | plan.md#Step 7 — 备份、迁移并验证真实 sm skill | 拆分依赖、隔离验证、停止条件与回滚。
+
+## PR Review
+- PR: https://github.com/hkwuks/sm/pull/6 (draft; base main, head feature/install-targets).
+- Template: `.github/pull_request_template.md`; problem/change maps to readable shared paths and skill guidance; verification maps to typecheck, 32 tests, pack, isolated installation and rollback rehearsal; limitations map to legacy migration, external references and informational audit.
+- Public diff reviewed for local backups, credentials and personal paths; `.backups/` is not staged. CI must pass before merge.

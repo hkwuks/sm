@@ -148,3 +148,7 @@ None.
 - plan.md:59 | retained | plan.md#Step 2 — Document and verify
 ## Capability Contributions
 - [Plan] `agent-skills:planning-and-task-breakdown` | plan.md#Step 4 — Correct skill usage guidance | Sequence guidance changes and isolated verification.
+
+## PR Review
+- Changes are delivered with the readable shared storage task in draft PR https://github.com/hkwuks/sm/pull/6, using `.github/pull_request_template.md`.
+- Confirm the PR checks and user acceptance before completing this task.
