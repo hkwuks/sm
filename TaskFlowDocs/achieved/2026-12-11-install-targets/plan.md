@@ -1,6 +1,6 @@
 # Plan — 安装目标
 > Task version: v2
-> Status: checking
+> Status: completed
 
 ## Spec Pointers
 - spec.md
