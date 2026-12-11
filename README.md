@@ -106,13 +106,15 @@ sm does not traverse symlinks or junctions inside a skill. A directory lock prev
 
 ## Agent skill
 
-The repository includes a standalone `skills/sm/SKILL.md` for agents that use the CLI. Discover or install it from this public repository with Vercel `skills`:
+The repository includes a standalone `skills/sm/SKILL.md` for agents that use the CLI. After configuring your sm state root and Codex target, register and preview the skill, then install it with confirmation:
 
 ```sh
-npx skills add hkwuks/sm --skill sm
+sm add-source sm hkwuks/sm --agent codex
+sm diff sm --agent codex
+sm update sm --agent codex --apply
 ```
 
-Select the target agent and installation scope in the prompts. The skill is maintained in this repository and is not included in the npm package.
+Replace `codex` with your configured agent. The skill is maintained in this repository and is not included in the npm package.
 ## Develop
 
 ```sh

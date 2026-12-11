@@ -42,9 +42,9 @@
 ## 为 sm 项目创建并分发 agent skill
 
 - ID: TF-20261211-637871
-- Status: promoted
+- Status: in_progress
 - Goal: 为 sm 项目创建并分发 agent skill
 - Task: `TaskFlowDocs/2026-12-11-sm-skill/`
 - Next action: Re-approve the new Task version before core changes.
-- Updated: 2026-12-11
+- Updated: 2026-12-12
 

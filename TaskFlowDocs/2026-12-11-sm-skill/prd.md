@@ -1,6 +1,6 @@
 # Project skill for sm
-> Task version: v1
-> Status: completed
+> Task version: v2
+> Status: checking
 
 ## Goal
 Create a repository-only English skill that helps agents use the sm CLI to manage agent skills.
@@ -15,14 +15,14 @@ Create a repository-only English skill that helps agents use the sm CLI to manag
 
 ## Requirements
 - Add a discoverable standalone skill under skills/sm without changing agent configuration.
-- Guide source registration, per-agent targets, preview and authorized application using real sm commands and current CLI limits.
-- Preserve local edits, CLI-owned skills, version bindings and shared-update impact.
-- Document repository installation/discovery without adding the skill to the npm package.
+- Guide new registration and existing updates separately, per-agent targets, preview and authorized application using real sm commands and current CLI limits.
+- Preserve local edits, CLI-owned skills, version bindings and shared-update impact; distinguish registered references from unknown external links.
+- Document installation using sm itself, without adding the skill to the npm package.
 
 ## Acceptance Criteria
-- AC1: Skill frontmatter and instructions accurately describe when and how to use sm.
-- AC2: Preview, shared effects, CLI version bindings and interactive confirmation match the real implementation.
-- AC3: Skill is discoverable from the repository and referenced from English/Chinese READMEs; npm pack excludes it.
+- AC1: Skill frontmatter covers explicit sm requests and requests to manage skills with the user's configured manager; instructions distinguish new and registered skills.
+- AC2: Preview, shared effects and incomplete reference visibility, declared CLI metadata versus verified version relationships, and interactive confirmation match the real implementation.
+- AC3: English and Chinese READMEs document registration, preview and installation using sm; an isolated installation succeeds and npm pack excludes the skill.
 - AC4: No existing agent configuration, installed skill or user data is modified.
 
 ## External Facts

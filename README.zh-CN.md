@@ -106,13 +106,15 @@ sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写�
 
 ## Agent skill
 
-仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。可通过 Vercel `skills` 从此公开仓库发现或安装：
+仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。配置好 sm 状态根目录和 Codex 目标目录后，可以登记并预览，再确认安装：
 
 ```sh
-npx skills add hkwuks/sm --skill sm
+sm add-source sm hkwuks/sm --agent codex
+sm diff sm --agent codex
+sm update sm --agent codex --apply
 ```
 
-按提示选择目标 Agent 和安装范围。该 skill 在仓库中维护，不包含在 npm 包中。
+将 `codex` 替换为已配置的目标 Agent。该 skill 在仓库中维护，不包含在 npm 包中。
 ## 开发
 
 ```sh
