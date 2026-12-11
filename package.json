@@ -1,6 +1,6 @@
 {
   "name": "agent-skill-manager",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,7 +8,8 @@
   },
   "bin": {
     "skillmgr": "./skillmgr.mjs",
-    "sk": "./skillmgr.mjs"
+    "sk": "./skillmgr.mjs",
+    "sm": "./skillmgr.mjs"
   },
   "scripts": {
     "test": "node --test"
@@ -20,6 +21,8 @@
   },
   "files": [
     "skillmgr.mjs",
-    "README.md"
+    "README.md",
+    "targets.mjs",
+    "ownership.mjs"
   ]
 }
