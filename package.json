@@ -1,0 +1,25 @@
+{
+  "name": "agent-skill-manager",
+  "version": "0.1.2",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "bin": {
+    "skillmgr": "./skillmgr.mjs",
+    "sk": "./skillmgr.mjs"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "diff": "8.0.3",
+    "skills": "1.10.1",
+    "yaml": "2.9.0"
+  },
+  "files": [
+    "skillmgr.mjs",
+    "README.md"
+  ]
+}
