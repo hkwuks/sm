@@ -47,4 +47,3 @@
 - Task: `TaskFlowDocs/2026-12-11-sm-skill/`
 - Next action: Re-approve the new Task version before core changes.
 - Updated: 2026-12-12
-
