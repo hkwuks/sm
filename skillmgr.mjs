@@ -9,7 +9,9 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { createTwoFilesPatch } from 'diff';
 import { parse as parseYaml } from 'yaml';
-import { resolveSource, installSkills } from 'skills';
+import { resolveSource, installSkills, getSupportedAgents } from 'skills';
+import { targetRecord, verifyTarget, nestedPaths, resolvedDirectory } from './targets.mjs';
+import { assertNotExternallyManaged } from './ownership.mjs';
 
 export const agents = ['codex', 'claude', 'dsh', 'opencode'];
 
@@ -54,12 +56,17 @@ export async function snapshot(dir) {
   return Object.fromEntries(Object.entries(files).sort(([a],[b]) => a.localeCompare(b)));
 }
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
-export async function targetPath(root, agent, name) {
-  if (!agents.includes(agent)) throw Error('未知 Agent');
-  validateName(name);
+export async function agentDirectory(root, agent, data = null) {
+  data ??= await readManifest(root);
+  if (Object.hasOwn(data.targets ?? {}, agent)) return verifyTarget(data.targets[agent]);
+  if (!agents.includes(agent)) throw Error('未知 Agent：请先配置安装目录');
   const agentDir = path.join(root, agent), base = path.join(agentDir, 'skills');
   if (!(await assertNoLink(agentDir))?.isDirectory() || !(await assertNoLink(base))?.isDirectory()) throw Error(`Agent skills 目录不存在: ${base}`);
-  return path.join(base, name);
+  return base;
+}
+export async function targetPath(root, agent, name) {
+  validateName(name);
+  return path.join(await agentDirectory(root, agent), name);
 }
 const manifestPath = root => path.join(root, 'skill-manager', 'manifest.json');
 export async function readManifest(root) {
@@ -123,15 +130,40 @@ export async function showDiff(oldDir, newDir, before, after, details = true, lo
     log(createTwoFilesPatch('当前/' + item.name, '上游/' + item.name, a.toString('utf8'), b.toString('utf8')));
   }
 }
+async function protectExternal(root,data,agent,name) {
+  const record = data.targets?.[agent];
+  const physical = await agentDirectory(root,agent,data);
+  const paths = new Set([physical, ...(record?.directory ? [record.directory] : [])]);
+  for (const dir of paths) await assertNotExternallyManaged(dir,name);
+}
 function getEntry(data, agent, name) { return Object.hasOwn(data.entries, agent) && Object.hasOwn(data.entries[agent], name) ? data.entries[agent][name] : null; }
 export async function list(root, data, log = output) {
-  for (const agent of agents) {
-    const dir = path.join(root, agent, 'skills');
+  const knownAgents = [...new Set([...agents, ...Object.keys(data.targets ?? {})])];
+  for (const agent of knownAgents) {
+    let dir;
+    try { dir = await agentDirectory(root, agent, data); } catch (error) { log(`${agent}: ${error.message}`); continue; }
     if (!(await statSafe(dir))) { log(`${agent}: 目录不存在`); continue; }
     for (const ent of (await fs.readdir(dir, {withFileTypes: true})).sort((a,b) => a.name.localeCompare(b.name))) {
-      if (ent.name.startsWith('.') || !ent.isDirectory()) continue;
+      if (ent.name.startsWith('.') || (!ent.isDirectory() && !ent.isSymbolicLink())) continue;
       const owner = nativeOwner(ent.name), entry = getEntry(data, agent, ent.name);
-      log(`${agent.padEnd(9)} ${ent.name.padEnd(35)} ${owner ? 'CLI 管理: ' + owner : entry?.source ?? '未登记'}`);
+      let label = owner ? 'CLI 管理: ' + owner : entry?.source ?? '未登记';
+      if (ent.isSymbolicLink()) {
+        if (entry?.mode === 'shared') {
+          try { await inspectTarget(root, ent.name, entry, path.join(dir, ent.name)); label += ' [共享]'; }
+          catch (error) { label += ' [链接异常: ' + error.message + ']'; }
+        } else {
+          let related = null;
+          if (!entry) {
+            for (const peer of await sameDestinationPeers(root,data,agent,ent.name)) {
+              const other = getEntry(data,peer,ent.name);
+              if (other?.mode !== 'shared') continue;
+              try { await inspectTarget(root,ent.name,other,path.join(dir,ent.name)); related=peer; break; } catch {}
+            }
+          }
+          label += related ? ` [与 ${related} 共用目录]` : ' [外部链接]';
+        }
+      } else if (entry?.mode === 'copy') label += ' [独立]';
+      log(`${agent.padEnd(9)} ${ent.name.padEnd(35)} ${label}`);
     }
   }
 }
@@ -175,6 +207,129 @@ export async function verifyCli(entry, getVersion = readCliVersion) {
   const match = text.match(/\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/);
   if (!match || match[0] !== entry.cli.version) throw Error(`${entry.cli.name} 版本不匹配：要求 ${entry.cli.version}，实际 ${text || '未知'}`);
 }
+const samePhysical = (a,b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+function groupKey(name, entry) {
+  return sha(Buffer.from(JSON.stringify([name, entry.source, entry.ref, entry.cli])));
+}
+async function sharedLocation(root, name, entry) {
+  const key = groupKey(name, entry);
+  if (entry.sharedKey !== key) throw Error('共享记录无效，拒绝操作');
+  const manager = path.join(root, 'skill-manager'), store = path.join(manager, 'store'), group = path.join(store, key);
+  for (const p of [manager, store, group]) {
+    const info = await assertNoLink(p);
+    if (info && !info.isDirectory()) throw Error(`共享目录不是目录: ${p}`);
+  }
+  return path.join(group, name);
+}
+async function inspectTarget(root, name, entry, dest) {
+  const info = await statSafe(dest);
+  if (!info) return {kind:'missing', content:null};
+  if (!info.isSymbolicLink()) return {kind:'directory', content:await snapshot(dest)};
+  if (entry.mode !== 'shared') throw Error(`拒绝操作未管理链接: ${dest}`);
+  const shared = await sharedLocation(root, name, entry);
+  let actual, expected;
+  try { actual = await fs.realpath(dest); expected = await fs.realpath(shared); }
+  catch { throw Error(`共享链接损坏: ${dest}`); }
+  if (!samePhysical(actual, expected)) throw Error(`共享链接目标已改变: ${dest}`);
+  return {kind:'link', content:await snapshot(shared)};
+}
+export async function sameDestinationPeers(root, data, agent, name) {
+  const dest = await targetPath(root,agent,name), peers=[];
+  for (const other of new Set([...agents,...Object.keys(data.targets ?? {})])) {
+    if (other === agent) continue;
+    let candidate;
+    try { candidate=await targetPath(root,other,name); }
+    catch (error) { if (data.targets?.[other]) throw error; continue; }
+    if (samePhysical(candidate,dest)) peers.push(other);
+  }
+  return peers.sort();
+}
+async function reportDestinationPeers(root,data,agent,name) {
+  const peers=await sameDestinationPeers(root,data,agent,name);
+  if (peers.length) output(`注意：${peers.join(', ')} 也配置为同一目录，可能同时读取该 skill。`);
+}
+async function ensureNoCollision(root, data, agent, name, entry) {
+  const dest = await targetPath(root, agent, name), conflicts = [];
+  for (const [other, entries] of Object.entries(data.entries)) {
+    if (other === agent || !Object.hasOwn(entries,name)) continue;
+    const otherDest = await targetPath(root, other, name);
+    if (!samePhysical(dest, otherDest)) continue;
+    const candidate = entries[name];
+    if (entry.mode !== 'shared' || candidate.mode !== 'shared' || candidate.sharedKey !== entry.sharedKey) conflicts.push(other);
+  }
+  if (conflicts.length) throw Error(`目标目录与 ${conflicts.join(', ')} 相同，不能保持独立或不同来源版本`);
+}
+async function linkedRefs(root, data, name, key, canonical) {
+  const refs = [];
+  for (const [agent, entries] of Object.entries(data.entries)) {
+    const entry = entries[name];
+    if (!entry || entry.mode !== 'shared' || entry.sharedKey !== key) continue;
+    const dest = await targetPath(root, agent, name), info = await statSafe(dest);
+    if (!info?.isSymbolicLink()) continue;
+    const item = await inspectTarget(root, name, entry, dest);
+    if (item.kind !== 'link') throw Error(`无效共享引用: ${dest}`);
+    refs.push({agent, dest});
+  }
+  return refs.sort((a,b) => a.agent.localeCompare(b.agent));
+}
+async function updateShared(root, data, agent, name, entry, dest, opts) {
+  await ensureNoCollision(root, data, agent, name, entry);
+  const canonical = await sharedLocation(root, name, entry);
+  const group = data.groups?.[entry.sharedKey];
+  if (!group) throw Error('共享记录缺失');
+  const stored = await snapshot(canonical), before = await inspectTarget(root, name, entry, dest);
+  if (stored === null ? group.baseline !== null : group.baseline === null || !same(stored, group.baseline)) throw Error('共享内容缺失或有本地修改，拒绝覆盖');
+  if (before.kind === 'directory' && (entry.baseline === null || !same(before.content, entry.baseline))) throw Error('基线未知或本地有修改，拒绝覆盖');
+  const refs = await linkedRefs(root, data, name, entry.sharedKey, canonical);
+  return inStage(entry, name, async ({dir, commit}) => {
+    const remote = await snapshot(dir);
+    await verifyDeclaredCli(entry, [dir, ...(before.content ? [dest] : [])]);
+    output(`${agent}/${name}：共享模式，实际共享目录 ${canonical}`);
+    const affected = [...new Set([agent, ...refs.map(x=>x.agent)])];
+    output(`更新影响的已登记 Agent: ${affected.join(', ')}`);
+    await reportDestinationPeers(root,data,agent,name);
+    await showDiff(dest, dir, before.content, remote, opts.details !== false);
+    if (before.kind !== 'link') output(`将创建共享链接: ${dest}`);
+    if (!opts.apply) { output('仅预览；使用 --apply 并确认后应用。'); return; }
+    if (before.kind === 'link' && same(stored, remote)) { output('无需更新。'); return; }
+    if (!await (opts.confirm ?? confirmation)()) throw Error('已取消更新');
+    const storeParent = path.dirname(canonical), destParent = path.dirname(dest);
+    await fs.mkdir(storeParent,{recursive:true}); await fs.mkdir(destParent,{recursive:true});
+    await sharedLocation(root, name, entry);
+    const next = path.join(storeParent, `.sm-new-${uid()}`), oldStore = path.join(storeParent, `.sm-old-${uid()}`), oldTarget = path.join(destParent, `.sm-old-${uid()}`);
+    let storedMoved=false, storedNew=false, targetMoved=false, linked=false;
+    try {
+      await fs.cp(dir,next,{recursive:true,errorOnExist:true,force:false});
+      const now = await inspectTarget(root,name,entry,dest);
+      if (!same(await snapshot(next),remote) || !same(await snapshot(canonical),stored) || now.kind !== before.kind || !same(now.content,before.content)) throw Error('文件在预览期间改变，取消更新');
+      const nowRefs = await linkedRefs(root,data,name,entry.sharedKey,canonical);
+      if (JSON.stringify(nowRefs) !== JSON.stringify(refs)) throw Error('共享引用在预览期间改变，取消更新');
+      await ensureNoCollision(root,data,agent,name,entry);
+      for (const ref of refs) await protectExternal(root,data,ref.agent,name);
+      await protectExternal(root,data,agent,name);
+      if (stored !== null) { await fs.rename(canonical,oldStore); storedMoved=true; }
+      await fs.rename(next,canonical); storedNew=true;
+      if (before.kind !== 'link') {
+        if (before.kind === 'directory') { await fs.rename(dest,oldTarget); targetMoved=true; }
+        await fs.symlink(canonical,dest,process.platform === 'win32' ? 'junction' : 'dir'); linked=true;
+      }
+      group.baseline=remote; group.commit=commit;
+      entry.baseline=remote; entry.commit=commit;
+      for (const ref of refs) { data.entries[ref.agent][name].baseline=remote; data.entries[ref.agent][name].commit=commit; }
+      await (opts.save ?? saveManifest)(root,data);
+    } catch (error) {
+      if (linked) await fs.unlink(dest);
+      if (targetMoved) await fs.rename(oldTarget,dest);
+      if (storedNew) await fs.rm(canonical,{recursive:true,force:true});
+      if (storedMoved) await fs.rename(oldStore,canonical);
+      throw error;
+    } finally { await fs.rm(next,{recursive:true,force:true}); }
+    if (targetMoved) await fs.rm(oldTarget,{recursive:true});
+    if (storedMoved) await fs.rm(oldStore,{recursive:true});
+    output('共享更新完成。');
+  }, opts.fetch);
+}
+
 export async function register(root, agent, name, source, options = {}, fetch) {
   const owner = nativeOwner(name);
   if (owner) throw Error(`该 skill 由 CLI 维护，禁止通过通用来源覆盖。${owner}`);
@@ -184,10 +339,19 @@ export async function register(root, agent, name, source, options = {}, fetch) {
   await withLock(root, async () => {
     const data = await readManifest(root), dest = await targetPath(root, agent, name);
     if (getEntry(data, agent, name)) throw Error('已登记；不会覆盖原登记信息');
-    const entry = {source, ref: options.ref ?? null, cli: options.cli ? {name: options.cli, version: options.cliVersion} : null, baseline: null};
+    await protectExternal(root,data,agent,name);
+    const mode = options.mode ?? 'shared';
+    if (!['shared','copy'].includes(mode)) throw Error('模式必须为 shared 或 copy');
+    const entry = {source, ref: options.ref ?? null, cli: options.cli ? {name: options.cli, version: options.cliVersion} : null, baseline: null, mode};
+    if (mode === 'shared') {
+      entry.sharedKey = groupKey(name,entry);
+      data.groups ??= {};
+      data.groups[entry.sharedKey] ??= {baseline:null,commit:null};
+    }
+    await ensureNoCollision(root,data,agent,name,entry);
     if (entry.cli) await verifyCli(entry, options.getVersion);
     await inStage(entry, name, async ({dir, commit}) => {
-      const local = await snapshot(dest), remote = await snapshot(dir);
+      const local = (await inspectTarget(root,name,entry,dest)).content, remote = await snapshot(dir);
       await verifyDeclaredCli(entry, [dir, ...(local ? [dest] : [])]);
       entry.baseline = local !== null && same(local, remote) ? local : null;
       entry.commit = commit;
@@ -211,22 +375,29 @@ export async function update(root, agent, name, opts = {}) {
   const action = async () => {
     const data = await readManifest(root), dest = await targetPath(root, agent, name), entry = getEntry(data, agent, name);
     if (!entry) throw Error('请先为该 Agent 登记来源');
+    await protectExternal(root,data,agent,name);
     await verifyCli(entry, opts.getVersion);
+    if (entry.mode === 'shared') return updateShared(root,data,agent,name,entry,dest,opts);
+    await ensureNoCollision(root,data,agent,name,entry);
     const before = await snapshot(dest);
     await inStage(entry, name, async ({dir, commit}) => {
       const remote = await snapshot(dir);
       await verifyDeclaredCli(entry, [dir, ...(before ? [dest] : [])]);
       output(`${agent}/${name}：`);
+      await reportDestinationPeers(root,data,agent,name);
       await showDiff(dest, dir, before, remote, opts.details !== false);
       if (before !== null && (entry.baseline === null || !same(before, entry.baseline))) throw Error('基线未知或本地有修改，拒绝覆盖');
       if (!opts.apply) { output('仅预览；使用 --apply 并确认后应用。'); return; }
       if (same(before, remote)) { output('无需更新。'); return; }
       if (!await (opts.confirm ?? confirmation)()) throw Error('已取消更新');
-      const parent = path.dirname(dest), next = path.join(parent, `.skillmgr-new-${uid()}`), old = path.join(parent, `.skillmgr-old-${uid()}`);
+      const parent = path.dirname(dest);
+      await fs.mkdir(parent, {recursive:true});
+      const next = path.join(parent, `.skillmgr-new-${uid()}`), old = path.join(parent, `.skillmgr-old-${uid()}`);
       let moved = false, installed = false;
       try {
         await fs.cp(dir, next, {recursive: true, errorOnExist: true, force: false});
         if (!same(await snapshot(next), remote) || !same(await snapshot(dest), before)) throw Error('文件在预览期间改变，取消更新');
+        await protectExternal(root,data,agent,name);
         if (before !== null) { await fs.rename(dest, old); moved = true; }
         await fs.rename(next, dest); installed = true;
         entry.baseline = remote; entry.commit = commit;
@@ -241,6 +412,50 @@ export async function update(root, agent, name, opts = {}) {
     }, opts.fetch);
   };
   return opts.apply ? withLock(root, action) : action();
+}
+export async function effectiveOverlaps(root,data) {
+  const items=[];
+  for (const agent of new Set([...agents,...Object.keys(data.targets ?? {})])) {
+    try { items.push({agent,dir:await agentDirectory(root,agent,data)}); }
+    catch (error) { if (data.targets?.[agent]) throw error; }
+  }
+  const result=[];
+  for(let i=0;i<items.length;i++) for(let j=i+1;j<items.length;j++)
+    if(samePhysical(items[i].dir,items[j].dir)) result.push([items[i].agent,items[j].agent,items[i].dir]);
+  return result;
+}
+export async function configureTarget(root, agent, options) {
+  const record = await targetRecord(agent, options);
+  return withLock(root, async () => {
+    const data = await readManifest(root);
+    if (Object.keys(data.entries[agent] ?? {}).length) throw Error('该 Agent 已有受管理 skill，不能直接更改目标；请先处理原有记录');
+    const stateDir = await resolvedDirectory(path.join(root, 'skill-manager'));
+    if (samePhysical(record.resolved,stateDir) || nestedPaths(record.resolved,stateDir)) throw Error('安装目录不能与管理器状态目录重叠');
+    for (const other of new Set([...agents,...Object.keys(data.targets ?? {})])) {
+      if (other === agent) continue;
+      let dir;
+      try { dir = await agentDirectory(root,other,data); } catch (error) { if (data.targets?.[other]) throw error; continue; }
+      if (nestedPaths(record.resolved,dir)) throw Error(`安装目录不能与 ${other} 的目录互相嵌套`);
+    }
+    data.targets ??= {};
+    data.targets[agent] = record;
+    const overlaps = await effectiveOverlaps(root,data);
+    await saveManifest(root, data);
+    output(`已配置 ${agent}: ${record.directory}`);
+    output(`实际目录: ${record.resolved}`);
+    for (const [a,b,dir] of overlaps) output(`注意：${a} 和 ${b} 共用目录 ${dir}，不能在此目录保持独立版本。`);
+  });
+}
+export async function showTargets(root, log = output) {
+  const data = await readManifest(root);
+  const names = [...new Set([...agents, ...Object.keys(data.targets ?? {})])];
+  for (const agent of names) {
+    try {
+      const dir = await agentDirectory(root, agent, data);
+      log(`${agent}: ${dir} (${data.targets?.[agent]?.kind ?? '原有目录'})`);
+    } catch (error) { log(`${agent}: ${error.message}`); }
+  }
+  for (const [a,b,dir] of await effectiveOverlaps(root,data)) log(`注意：${a} 和 ${b} 共用目录 ${dir}，不能保持独立版本。`);
 }
 export function configFile(env = process.env) {
   const base = env.SKILLMGR_CONFIG_HOME || (process.platform === 'win32' ? env.APPDATA : env.XDG_CONFIG_HOME) || path.join(os.homedir(), '.config');
@@ -258,7 +473,8 @@ export async function configuredRoot(env = process.env) {
 export async function init(rootArg, env = process.env) {
   if (!rootArg) throw Error('初始化需要 --root <LLMConfig 目录>');
   const root = path.resolve(rootArg);
-  for (const agent of agents) await targetPath(root, agent, 'validation-skill');
+  const rootStat = await statSafe(root);
+  if (!rootStat?.isDirectory()) throw Error('目标目录不存在或不是目录');
   const file = configFile(env);
   const existing = await assertNoLink(file);
   if (existing) {
@@ -270,15 +486,21 @@ export async function init(rootArg, env = process.env) {
   await fs.writeFile(file, JSON.stringify({version:1,root}, null, 2) + '\n', {flag:'wx'});
   output('已配置目录: ' + root);
 }
-export async function interactive(root, ask, initialAction = null, deps = {list, register, update, readManifest}, log = output) {
+export async function interactive(root, ask, initialAction = null, deps = {list, register, update, readManifest, configureTarget, showTargets}, log = output) {
   async function selectAgent() {
+    const configured = await deps.readManifest(root);
+    const options = [...new Set([...agents, ...Object.keys(configured.targets ?? {})])];
     log('选择 Agent：');
-    agents.forEach((agent, i) => log(`  ${i + 1}. ${agent}`));
-    const answer = (await ask('序号（0 返回）: ')).trim();
+    options.forEach((agent, i) => log(`  ${i + 1}. ${agent}`));
+    const answer = (await ask('序号或其他 Agent ID（0 返回）: ')).trim();
     if (answer === '0' || !answer) return null;
     const n = Number(answer);
-    if (!Number.isInteger(n) || n < 1 || n > agents.length) throw Error('无效的 Agent 序号');
-    return agents[n - 1];
+    if (Number.isInteger(n)) {
+      if (n < 1 || n > options.length) throw Error('无效的 Agent 序号');
+      return options[n - 1];
+    }
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(answer)) throw Error('无效的 Agent ID');
+    return answer;
   }
   async function selectTracked() {
     const data = await deps.readManifest(root);
@@ -294,14 +516,29 @@ export async function interactive(root, ask, initialAction = null, deps = {list,
   }
   async function run(action) {
     if (action === 'list') return deps.list(root, await deps.readManifest(root), log);
+    if (action === 'targets') {
+      await deps.showTargets(root, log);
+      const agent = await selectAgent(); if (!agent) return;
+      log('  1. 自定义目录\n  2. Vercel 全局默认目录\n  3. Vercel 项目默认目录\n  0. 返回');
+      const kind = (await ask('请选择: ')).trim();
+      if (!kind || kind === '0') return;
+      if (kind === '1') return deps.configureTarget(root, agent, {directory:(await ask('安装目录绝对路径: ')).trim()});
+      if (kind === '2') return deps.configureTarget(root, agent, {scope:'global'});
+      if (kind === '3') return deps.configureTarget(root, agent, {scope:'project',project:(await ask('项目根目录绝对路径: ')).trim()});
+      throw Error('无效的目录选项');
+    }
+
     if (action === 'add') {
       const agent = await selectAgent(); if (!agent) return;
       const name = validateName((await ask('Skill 名称: ')).trim());
       const source = (await ask('来源（例如 owner/repo）: ')).trim();
+      const choice = (await ask('存放方式（回车共享，输入 c 独立副本）: ')).trim().toLowerCase();
+      if (choice && choice !== 'c') throw Error('请输入 c 或回车');
+      const mode = choice === 'c' ? 'copy' : 'shared';
       const cli = (await ask('关联 CLI 名称（没有则直接回车）: ')).trim();
       const cliVersion = cli ? (await ask('已核实匹配的 CLI 完整版本: ')).trim() : undefined;
       const ref = (await ask(cli ? '已核实匹配的来源 Git ref: ' : '来源 Git ref（跟随默认分支则回车）: ')).trim() || undefined;
-      await deps.register(root, agent, name, source, {cli: cli || undefined, cliVersion, ref});
+      await deps.register(root, agent, name, source, {cli: cli || undefined, cliVersion, ref, mode});
       return;
     }
     if (action === 'check') {
@@ -320,11 +557,11 @@ export async function interactive(root, ask, initialAction = null, deps = {list,
   }
   if (initialAction) { await run(initialAction); return; }
   while (true) {
-    log('\nSkill 管理\n  1. 查看列表\n  2. 添加来源\n  3. 检查更新\n  4. 查看差异\n  5. 更新 skill\n  0. 退出');
+    log('\nSkill 管理\n  1. 查看列表\n  2. 添加来源\n  3. 检查更新\n  4. 查看差异\n  5. 更新 skill\n  6. 管理安装目录\n  0. 退出');
     const answer = (await ask('请选择: ')).trim();
     if (!answer || answer === '0') return;
-    const action = ({'1':'list','2':'add','3':'check','4':'diff','5':'update'})[answer];
-    if (!action) { log('请输入 0 到 5。'); continue; }
+    const action = ({'1':'list','2':'add','3':'check','4':'diff','5':'update','6':'targets'})[answer];
+    if (!action) { log('请输入 0 到 6。'); continue; }
     try { await run(action); } catch (err) { log('错误: ' + err.message); }
   }
 }
@@ -335,17 +572,20 @@ async function openMenu(root, action) {
 }
 
 export async function main(args = process.argv.slice(2)) {
-  const {values, positionals} = parseArgs({args, allowPositionals: true, strict: true, options: {root:{type:'string'}, agent:{type:'string'}, apply:{type:'boolean'}, ref:{type:'string'}, cli:{type:'string'}, 'cli-version':{type:'string'}, help:{type:'boolean'}}});
+  const {values, positionals} = parseArgs({args, allowPositionals: true, strict: true, options: {root:{type:'string'}, agent:{type:'string'}, apply:{type:'boolean'}, ref:{type:'string'}, cli:{type:'string'}, 'cli-version':{type:'string'}, path:{type:'string'}, scope:{type:'string'}, project:{type:'string'}, mode:{type:'string'}, help:{type:'boolean'}}});
   const [rawAction, name, source] = positionals;
   const action = ({ls:'list', add:'add-source', c:'check', up:'update'})[rawAction] ?? rawAction;
-  if (values.help) { output('用法: sk（交互菜单） | sk list | sk add | sk check | sk diff | sk up\n高级参数: skillmgr init --root PATH | add-source NAME SOURCE --agent AGENT [--ref REF --cli NAME --cli-version VERSION] | check [NAME] [--agent AGENT] | diff NAME --agent AGENT | update NAME --agent AGENT [--apply]'); return; }
+  if (values.help) { output('用法: sm（交互菜单） | sm list | sm add | sm check | sm diff | sm up | sm targets\n目录: sm target AGENT --path PATH | sm target AGENT --scope global | sm target AGENT --scope project --project PATH\n高级参数: skillmgr init --root PATH | add-source NAME SOURCE --agent AGENT [--ref REF --cli NAME --cli-version VERSION] [--mode shared|copy] | check [NAME] [--agent AGENT] | diff NAME --agent AGENT | update NAME --agent AGENT [--apply]'); return; }
   if (action === 'init' && positionals.length === 1) return init(values.root);
   const root = values.root ? path.resolve(values.root) : await configuredRoot();
   if (!action) return openMenu(root);
   if (action === 'add-source' && !name) return openMenu(root, 'add');
   if (['diff', 'update'].includes(action) && !name) return openMenu(root, action);
+  if (action === 'agents' && positionals.length === 1) { for (const item of getSupportedAgents()) output(`${item.id}: ${item.name}`); return; }
+  if (action === 'targets' && positionals.length === 1) return showTargets(root);
+  if (action === 'target' && name && positionals.length === 2) return configureTarget(root, name, {directory: values.path, scope: values.scope, project: values.project});
   if (action === 'list' && positionals.length === 1) return list(root, await readManifest(root));
-  if (action === 'add-source' && name && source && positionals.length === 3 && values.agent) return register(root, values.agent, validateName(name), source, {ref: values.ref, cli: values.cli, cliVersion: values['cli-version']});
+  if (action === 'add-source' && name && source && positionals.length === 3 && values.agent) return register(root, values.agent, validateName(name), source, {ref: values.ref, cli: values.cli, cliVersion: values['cli-version'], mode: values.mode});
   if (action === 'check' && positionals.length <= 2) {
     const data = await readManifest(root), errors = [];
     let count = 0;
