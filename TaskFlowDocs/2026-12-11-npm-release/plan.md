@@ -88,6 +88,9 @@
 - `npm audit --audit-level=high`：失败；skills@1.10.1 依赖 tar 7，存在高危公告，官方未提供修复版本。
 - 隔离验证 npm override 和打包依赖：用户安装后 tar 8.1.7 与 skills 的 ^7.5.22 范围不符，npm ls 报 invalid，不能视作解决方案。
 - GitHub 私有仓库分支保护 API：403，当前方案不支持。
+- GitHub Actions run 48747364124：Windows、Linux 的 typecheck、27 项测试和打包通过；两端 audit 均因 tar 高危公告失败。
+- Vercel skills 源码 HEAD d6a9216 已切到 tar ^8.1.5，但 npm latest 1.10.1 仍依赖 tar ^7.5.22。
+- 路径修复后重新打包并在临时前缀安装，sm、sk、skillmgr 均可运行。
 
 ## Change Log
 - v1: 记录用户对名称、发布触发和可见性的选择。
@@ -95,7 +98,7 @@
 - v1: CI 揭示物理路径别名漏检，按既有目录安全合同修复并增加回归测试。
 
 ## Follow-ups
-私有仓库受当前 GitHub 方案限制，main 保护无法启用。上游依赖高危漏洞未解决前，发布检查必须失败，暂不发布。
+私有仓库受当前 GitHub 方案限制，main 保护无法启用。上游安全修复尚未发布到 npm，发布检查失败；需要安全依赖解决后才能发布。
 
 ## Version History
 - v1 — planning.
