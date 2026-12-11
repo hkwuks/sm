@@ -37,3 +37,11 @@
 - Goal: 修复 skills 上游 tar 依赖漏洞并验证正式安装包
 - Task: Not promoted.
 - Next action: Clarify and promote when ready.
+
+## 为 sm 项目创建并分发 agent skill
+
+- ID: TF-20261211-637871
+- Status: done
+- Goal: 为 sm 项目创建并分发 agent skill
+- Task: `TaskFlowDocs/achieved/2026-12-11-sm-skill/`
+- Next action: None — completed and archived.

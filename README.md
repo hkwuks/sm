@@ -104,6 +104,15 @@ The CLI-to-ref relationship must come from upstream documentation or the maintai
 
 sm does not traverse symlinks or junctions inside a skill. A directory lock prevents concurrent writes, and failed writes attempt to restore the old directory. A crash or power loss may leave `.skillmgr-old-*`, `.skillmgr-new-*`, or `.skillmgr-lock`: first ensure no operation is running, then inspect and restore the old directory before removing anything. System directories, plugin caches, and unregistered skills are not automatically taken over. Do not put source credentials in URLs.
 
+## Agent skill
+
+The repository includes a standalone `skills/sm/SKILL.md` for agents that use the CLI. Discover or install it from this public repository with Vercel `skills`:
+
+```sh
+npx skills add hkwuks/sm --skill sm
+```
+
+Select the target agent and installation scope in the prompts. The skill is maintained in this repository and is not included in the npm package.
 ## Develop
 
 ```sh

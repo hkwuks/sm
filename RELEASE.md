@@ -1,6 +1,6 @@
 # Release process
 
-A release ships previously merged work. Perform it directly in the clean base checkout on `main`; do not create a release branch or a TaskFlow task for the release itself. The GitHub repository remains private. The npm package `@hkwuks/sm` is public and contains compiled JavaScript and the two READMEs.
+A release ships previously merged work. Perform it directly in the clean base checkout on `main`; do not create a release branch or a TaskFlow task for the release itself. The GitHub repository is public. The npm package `@hkwuks/sm` is public and contains compiled JavaScript and the two READMEs.
 
 ## Prepare
 
@@ -25,4 +25,4 @@ The first version is already on npm after this bootstrap; do not trigger an auto
 2. Create an annotated tag `vX.Y.Z` on the verified current `main` commit, push the tag, and create a GitHub Release from it. The version and tag must match.
 3. The Release-published workflow verifies the tag and main commit, runs checks, and publishes using npm Trusted Publishing. Verify the Actions run and npm registry version; install the published package in an isolated prefix.
 
-The publishing workflow uses short-lived OIDC credentials, not a long-lived npm token. npm provenance is disabled because the GitHub repository is private. If publication fails, inspect the workflow and registry before retrying; npm versions cannot be overwritten. Prefer a corrective release over moving or deleting a published tag.
+The publishing workflow uses short-lived OIDC credentials, not a long-lived npm token. npm provenance is currently disabled in the package publish configuration; review that setting before enabling attestations. If publication fails, inspect the workflow and registry before retrying; npm versions cannot be overwritten. Prefer a corrective release over moving or deleting a published tag.
