@@ -94,12 +94,15 @@
 - 路径修复后重新打包并在临时前缀安装，sm、sk、skillmgr 均可运行。
 - 英文主文档与中文 README 已按 TaskFlow 风格组织；相对链接检查通过，npm pack 包含双语 README 和仓库规范。
 - 发布工作流已检查必须为 main 当前提交；实际 main 和开发分支分别验证通过及拒绝。typecheck 与 27 项测试通过。
+- 用户授权先发布只含 README 和 package.json 的 @hkwuks/sm@0.0.0，使用 placeholder 标签；npm 已接受并正在处理，registry 可见性待确认。
+- npm trusted publisher 已建立并读取验证：hkwuks/sm、publish.yml、允许 publish 和 stage publish。首次成功发布须在配置后两天内完成，否则绑定过期。
 
 ## Change Log
 - v1: 记录用户对名称、发布触发和可见性的选择。
 - v1: 用户确认先完成所有准备和验证，npm 0.0.1 放到最后发布。
 - v1: CI 揭示物理路径别名漏检，按既有目录安全合同修复并增加回归测试。
 - v1: 用户要求发布直接在 main 进行；仓库文档以英文为主并提供完整中文 README，参考 TaskFlow 仓库规则。属于已确认发布和文档范围内的工作修订。
+- v1: 用户要求先发布空占位包以配置 GitHub 可信发布，正式 0.0.1 留待安全检查解决后发布。
 
 ## Follow-ups
 私有仓库受当前 GitHub 方案限制，main 保护无法启用。上游安全修复尚未发布到 npm，发布检查失败；需要安全依赖解决后才能发布。
