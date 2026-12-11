@@ -29,7 +29,8 @@
     "README.zh-CN.md",
     "CONTRIBUTING.md",
     "CODE_STYLE.md",
-    "RELEASE.md"
+    "RELEASE.md",
+    "CHANGELOG.md"
   ],
   "devDependencies": {
     "@types/node": "22.20.8",

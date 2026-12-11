@@ -16,9 +16,6 @@
 
 `sm` manages skills for multiple coding agents without replacing their skills directories with one shared directory. Choose a target for each agent, register a source, inspect changes, and apply only the updates you want.
 
-> [!NOTE]
-> The npm package is not published yet. The installation command below applies after the first release.
-
 ## Why sm?
 
 - **Per-agent targets.** Use a custom directory or a supported Vercel `skills` project/global default. A custom target must also be configured in the agent itself.
@@ -29,7 +26,7 @@
 
 ## Get started
 
-Requires Node.js **22.20 or newer** and access to npm. After the package is published:
+Requires Node.js **22.20 or newer** and access to npm:
 
 ```sh
 npm install -g @hkwuks/sm
@@ -99,6 +96,9 @@ sm add-source <skill> <source> --agent codex --ref <git-ref> --cli <cli-name> --
 ```
 
 The CLI-to-ref relationship must come from upstream documentation or the maintainer; sm does not infer it. CLI dependencies mentioned only in prose cannot be detected automatically. sm does not install or update the CLI.
+
+> [!WARNING]
+> The current `skills@1.10.1` dependency uses a `tar` version with high-severity security advisories. Use trusted sources and review the upstream fix status before installing skills.
 
 ## Data protection and recovery
 

@@ -16,9 +16,6 @@
 
 `sm` 管理多个编码 Agent 的 skill，无需将各 Agent 的 skills 目录整体替换为同一个共享目录。你可以分别选择目标目录、登记来源、查看差异，再应用选定的更新。
 
-> [!NOTE]
-> npm 包尚未发布，下方安装命令在首个版本发布后可用。
-
 ## 为什么使用 sm？
 
 - **各 Agent 分别选择目标目录。** 支持自定义目录及 Vercel `skills` 支持的项目级、全局默认目录；自定义目录也需要在 Agent 自身配置为可读取。
@@ -29,7 +26,7 @@
 
 ## 快速开始
 
-需要 Node.js **22.20 或更高版本**，并能访问 npm。包发布后：
+需要 Node.js **22.20 或更高版本**，并能访问 npm：
 
 ```powershell
 npm install -g @hkwuks/sm
@@ -99,6 +96,9 @@ sm add-source <skill名> <来源> --agent codex --ref <git-ref> --cli <cli名称
 ```
 
 CLI 与 ref 的对应关系必须来自上游文档或维护者；sm 不会自行推断。仅在正文提及的 CLI 依赖无法自动识别。sm 不会安装或更新 CLI。
+
+> [!WARNING]
+> 当前依赖 `skills@1.10.1` 使用的 `tar` 版本存在高危安全公告。请使用可信来源，并在安装 skill 前关注上游修复状态。
 
 ## 数据保护与恢复
 
