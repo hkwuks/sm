@@ -70,6 +70,7 @@ Do not install the new skill into agent configurations or publish npm.
 - Isolated CLI fixture: registration and diff did not install; non-TTY apply rejected; interactive yes applied successfully.
 - `npm pack --dry-run --ignore-scripts --json`: repository skill excluded.
 - `npm run typecheck` and `npm test`: passed; 27 tests.
+- GitHub Actions run 48805734887: Windows and Linux checks passed; existing dependency audit remains informational and reports the tracked tar advisory.
 - No agent configuration or existing skill directories were modified.
 
 ## Change Log
