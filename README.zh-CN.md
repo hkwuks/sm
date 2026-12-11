@@ -104,6 +104,15 @@ CLI 与 ref 的对应关系必须来自上游文档或维护者；sm 不会自�
 
 sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写入，写入失败时会尝试恢复旧目录。进程崩溃或断电可能留下 `.skillmgr-old-*`、`.skillmgr-new-*` 或 `.skillmgr-lock`：先确认没有操作运行，再检查并恢复旧目录，然后再清理。系统目录、插件缓存和未登记的 skill 不会被自动接管。不要把来源凭据写入 URL。
 
+## Agent skill
+
+仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。拥有此私有仓库访问权限时，可通过 Vercel `skills` 发现或安装：
+
+```sh
+npx skills add hkwuks/sm --skill sm
+```
+
+按提示选择目标 Agent 和安装范围。该 skill 在仓库中维护，不包含在 npm 包中。
 ## 开发
 
 ```sh
