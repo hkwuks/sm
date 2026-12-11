@@ -1,6 +1,6 @@
 # Plan — Separate security audit from CI gates
 > Task version: v2
-> Status: in_progress
+> Status: checking
 
 ## Spec Pointers
 - spec.md
@@ -62,12 +62,12 @@
 - Dependencies: Step 1.
 - Files: task verification records.
 - Implementation checklist:
-  - [ ] Run local checks and inspect GitHub Actions for both platforms and the audit report.
-  - [ ] Preserve installed package and skill data.
+  - [x] Run local checks and inspect GitHub Actions for both platforms and the audit report.
+  - [x] Preserve installed package and skill data.
 - Acceptance: AC3 and AC4.
 - Verification: npm test, workflow checks and GitHub Actions.
 - Rollback: revert on the branch.
-- Status: pending
+- Status: done
 
 ## Checkpoints
 Do not publish a new npm version or modify the installed pnpm package.
@@ -77,6 +77,7 @@ Do not publish a new npm version or modify the installed pnpm package.
 - Local workflow structure checks: mandatory jobs retain failing behavior; audit job logs failures and emits warning and summary without blocking.
 - npm run typecheck and npm test: passed; 27 tests.
 - Lockfile-only npm audit: detected 2 high findings, including tar, without installing dependencies (exit 1 as expected).
+- GitHub Actions run 48765648450: overall success; Windows and Linux typecheck, 27 tests and pack passed; informational audit emitted the expected warning and retained the failing audit log.
 
 ## Change Log
 - v2: User approved separating non-blocking audit reporting and tracking dependency upgrade independently.
