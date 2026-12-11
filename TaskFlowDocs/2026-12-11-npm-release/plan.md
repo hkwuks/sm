@@ -1,0 +1,99 @@
+# Plan — npm 发布与仓库规则
+> Task version: v1
+> Status: in_progress
+
+## Spec Pointers
+- spec.md
+
+## Reference Pointers
+- TaskFlowDocs/repository-docs/index.md、README.md。
+- https://docs.npmjs.com/trusted-publishers/
+- https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches
+
+## Related Tasks
+- 已合并 TypeScript 转换。
+
+## Skills / Tools Used
+- [PRD] Unaided — considered: requirements elicitation; user answered publication scope.
+- [Spec] Unaided — considered: architecture and design; checked npm and GitHub official docs.
+- [Plan] Unaided — considered: work breakdown; review below.
+- [Test] Unaided — considered: testing strategy.
+- CI/CD and automation skill — quality gates and GitHub Actions.
+
+## Preconditions
+- 用户确认包名、公开范围、Release 触发和 PR 检查。
+- npm 登录、首版发布和可信发布设置仍需认证。
+
+## Plan Review
+- Verdict: sound
+- Coverage: AC1 步骤1、3；AC2 步骤2、3；AC3 步骤2；AC4 迁移已完成并核验。
+- Verifiability: 检查包清单、测试、隔离安装、Actions 和 npm registry。
+- Layer ownership: 使用 npm 原生 OIDC 和 GitHub 原生 Actions；不修改业务测试预期。
+
+## Approval
+- Status: approved
+- Approved by: user
+- Approved at: 2026-12-11 16:33 +0800
+- Approved version: v1
+- Approved scope: PRD / Spec / Plan
+
+## Steps
+
+### Step 1 — 准备包与仓库规范
+- Goal: 创建可审阅的包、规范与验证材料。
+- Dependencies: 用户批准计划。
+- Files: package.json、package-lock.json、README、CONTRIBUTING.md、CODE_STYLE.md、RELEASE.md。
+- Implementation checklist:
+  - [x] 更新包名、版本、仓库元数据并审阅打包内容。
+  - [x] 开发规范要求 TypeScript strict、npm ci、typecheck、test、PR；发布规范要求标签对应版本和先验证再发布。
+  - [x] 完成测试与隔离安装。
+- Acceptance: AC1 的准备部分。
+- Verification: npm ci、typecheck、test、pack、隔离安装。
+- Rollback: 保留 main。
+- Status: done
+
+### Step 2 — CI 与自动发布
+- Goal: 创建 PR CI 和 Release 驱动的 OIDC 发布。
+- Dependencies: Step 1。
+- Files: .github/workflows。
+- Implementation checklist:
+  - [ ] 验证标签与版本，测试失败时阻止发布，配置最小权限。
+  - [ ] 核查 GitHub 私有仓库可用的保护功能并记录限制。
+- Acceptance: AC2 和 AC3。
+- Verification: 工作流校验、PR 检查与 Actions 实际运行。
+- Rollback: 禁用工作流。
+- Status: pending
+
+### Step 3 — 合并与发布
+- Goal: 在用户授权范围内发布并验证。
+- Dependencies: Step 2、npm 登录及必要 2FA、可信发布者设置。
+- Files: GitHub 与 npm。
+- Implementation checklist:
+  - [ ] 依据 TaskFlow 完成并合并 PR，发布首版。
+  - [ ] 配置 npm trusted publisher，验证 GitHub Release 自动发布路径。
+  - [ ] 核对 npm registry 和安装结果。
+- Acceptance: AC1、AC2。
+- Verification: npm view 与实际安装、Actions 状态。
+- Rollback: 保留审阅记录；不可覆盖已发布版本。
+- Status: pending
+
+## Checkpoints
+真实 skill 与全局 CLI 不变；备份已迁移并哈希核对。
+
+## Verification / Review
+- `npm ci`、`npm run typecheck` 和 `npm test`：通过；26 项测试通过。
+- `npm pack`：5 个文件；临时前缀安装后 sm、sk、skillmgr --help 均通过。
+- 工作流 YAML 解析通过；版本标签匹配/不匹配两种情况均验证。
+- `npm audit --audit-level=high`：失败；skills@1.10.1 依赖 tar 7，存在高危公告，官方未提供修复版本。
+- 隔离验证 npm override 和打包依赖：用户安装后 tar 8.1.7 与 skills 的 ^7.5.22 范围不符，npm ls 报 invalid，不能视作解决方案。
+- GitHub 私有仓库分支保护 API：403，当前方案不支持。
+
+## Change Log
+- v1: 记录用户对名称、发布触发和可见性的选择。
+- v1: 用户确认先完成所有准备和验证，npm 0.0.1 放到最后发布。
+
+## Follow-ups
+私有仓库受当前 GitHub 方案限制，main 保护无法启用。上游依赖高危漏洞未解决前，发布检查必须失败，暂不发布。
+
+## Version History
+- v1 — planning.

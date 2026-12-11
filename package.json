@@ -1,7 +1,6 @@
 {
-  "name": "agent-skill-manager",
-  "version": "0.2.0",
-  "private": true,
+  "name": "@hkwuks/sm",
+  "version": "0.0.1",
   "type": "module",
   "engines": {
     "node": ">=22.20.0"
@@ -31,5 +30,13 @@
   "devDependencies": {
     "@types/node": "22.20.8",
     "typescript": "5.9.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hkwuks/sm.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": false
   }
 }

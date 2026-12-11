@@ -4,18 +4,17 @@ Node.js 命令行工具：保留每个 Agent 独立的 skill 目录；使用固�
 
 ## 安装和初始化
 
-要求 Node.js 22.20 或更新，以及可访问 npm 的网络。在本工具目录执行：
+要求 Node.js 22.20 或更新，以及可访问 npm 的网络。发布后可执行：
 
 ```powershell
-npm ci
-npm install -g .
+npm install -g @hkwuks/sm
 sm init --root 'D:\MySkills'
 sk
 ```
 
-开发时可运行 `npm run typecheck` 和 `npm test`；打包时自动将 TypeScript 编译为 JavaScript。
+从源码开发时先运行 `npm ci`，再运行 `npm run typecheck` 和 `npm test`。打包时自动将 TypeScript 编译为 JavaScript。
 
-也可以安装 npm 包文件：`npm install -g <包文件路径>`。Windows 如 PowerShell 禁止执行脚本，可用 `skillmgr.cmd`。卸载命令：`npm uninstall -g agent-skill-manager`。
+也可以安装 npm 包文件：`npm install -g <包文件路径>`。Windows 如 PowerShell 禁止执行脚本，可用 `skillmgr.cmd`。卸载命令：`npm uninstall -g @hkwuks/sm`。
 
 初始化只记录目标路径，不修改 skill。配置默认保存在 Windows 的 `%APPDATA%\skillmgr\config.json`。如已存在不同配置，初始化不会覆盖。`SKILLMGR_ROOT` 环境变量或者命令行 `--root` 可临时指定目录；命令行优先。
 

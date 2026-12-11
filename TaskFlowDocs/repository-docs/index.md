@@ -7,14 +7,14 @@ This index is the authoritative routing and check record for repository document
 | repository-guidance | `README.md` | design,roadmap | yes | ready |
 | repository-guidance | `README.zh-CN.md` | design,roadmap | no | missing |
 | repository-rule | `LICENSE` | all | no | missing |
-| repository-rule | `CONTRIBUTING.md` | design,code,review,commit,pr,release | no | missing |
-| repository-rule | `CODE_STYLE.md` | code,review | no | missing |
+| repository-rule | `CONTRIBUTING.md` | design,code,review,commit,pr,release | yes | ready |
+| repository-rule | `CODE_STYLE.md` | code,review | yes | ready |
 | repository-guidance | `ROADMAP.md` | design,roadmap,release | no | optional |
 | repository-rule | `.github/pull_request_template.md` | pr | no | missing |
 | repository-rule | `.github/CODEOWNERS` | pr,review | no | optional |
 | repository-rule | `CODE_OF_CONDUCT.md` | all | no | optional |
 | repository-rule | `SECURITY.md` | code,review,release | no | optional |
-| repository-rule | `RELEASE.md` | release | no | optional |
+| repository-rule | `RELEASE.md` | release | yes | ready |
 | repository-rule | `CHANGELOG.md` | release | no | optional |
 | personal-rule | `TaskFlowDocs/repository-docs/personal.md` | all | local | local-only |
 
