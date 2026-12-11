@@ -73,7 +73,12 @@ Do not install the new skill into agent configurations or publish npm.
 - GitHub Actions run 48805734887: Windows and Linux checks passed; existing dependency audit remains informational and reports the tracked tar advisory.
 - No agent configuration or existing skill directories were modified.
 
+## Reopen Context
+- Todo source: TF-20261211-637871, user correction on 2026-12-11.
+- Reason: The README tells users to install sm's own skill with another manager; use sm itself instead.
+
 ## Change Log
+- 2026-12-11 reopen — retrieved achieved task `2026-12-11-sm-skill` for new work; re-approval required before core changes
 - v1: User selected sm usage, repository-only placement and English instructions.
 - v1: User made the repository public and requested merge; updated discovery and release wording to match.
 
