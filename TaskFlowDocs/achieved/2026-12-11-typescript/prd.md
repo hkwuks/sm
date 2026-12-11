@@ -1,6 +1,6 @@
 # TypeScript 转换
 > Task version: v1
-> Status: in_progress
+> Status: completed
 
 ## Goal
 将 sm 程序和测试迁移到 TypeScript 严格模式，安装包使用编译后的 JavaScript。

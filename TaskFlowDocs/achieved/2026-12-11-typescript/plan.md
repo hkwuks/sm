@@ -1,6 +1,6 @@
 # Plan — TypeScript 转换
 > Task version: v1
-> Status: in_progress
+> Status: completed
 
 ## Spec Pointers
 - spec.md
@@ -66,11 +66,11 @@
 - Dependencies: Step 2。
 - Files: 程序、测试、TaskFlowDocs。
 - Implementation checklist:
-  - [ ] 代码审查、记录结果并推送分支。
+  - [x] 代码审查、记录结果并推送分支。
 - Acceptance: AC4。
 - Verification: git diff --check 与 PR 状态。
 - Rollback: 保留原 main。
-- Status: pending
+- Status: done
 
 ## Checkpoints
 不改现有安装及真实 skill。
@@ -83,6 +83,7 @@
 - 实际 GitHub 仓库固定 commit 登记验证通过：`5a37a6329fbad3666c3207392a6a7c0110e92efb`。
 - 对比原备份内 2324 个文件：无变更或缺失。
 - `git diff --check`：通过。
+- 审查变更范围、测试及类型转换：未更改已有测试断言；提交 b56f7f4 已推送，用户确认合并。
 - 类型迁移修正来源提交号读取层级；实测验证。
 
 ## Change Log
