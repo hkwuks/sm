@@ -1,6 +1,6 @@
 # Project skill for sm
 > Task version: v2
-> Status: checking
+> Status: completed
 
 ## Goal
 Create a repository-only English skill that helps agents use the sm CLI to manage agent skills.
