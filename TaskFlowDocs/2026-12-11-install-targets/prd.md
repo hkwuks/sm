@@ -1,6 +1,6 @@
 # 可配置安装目录与共享模式
 > Task version: v1
-> Status: in_progress
+> Status: checking
 
 ## Goal
 让 sm 按用户选择安装 skill 到自定义 Agent 目录或 Vercel skills 默认目录，默认共享、可选独立副本。

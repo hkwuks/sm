@@ -1,6 +1,6 @@
 # Plan — 安装目标
 > Task version: v1
-> Status: in_progress
+> Status: checking
 
 ## Spec Pointers
 - spec.md
@@ -67,16 +67,17 @@
 - Files: README、测试、代码。
 - Implementation checklist:
   - [x] 执行 Windows 测试、真实目录只读对比和备份校验。
-  - [ ] 审核提交文件并发布到私有仓库开发分支。
+  - [x] 审核提交文件并发布到私有仓库开发分支。
 - Acceptance: AC5，且 AC1–AC4 不回退。
 - Verification: npm test、隔离实测和 git diff 检查。
 - Rollback: 保留初始 main 和用户备份。
-- Status: pending
+- Status: done
 
 ## Checkpoints
 - 已创建并验证私有仓库；初始 main 仅包含程序。
 
 ## Verification / Review
+- 代码已推送私有仓库 feature/install-targets；草稿 PR：https://github.com/hkwuks/sm/pull/1。
 - Node 测试 26 项通过：自定义与默认路径、Windows junction、物理路径重合、嵌套拒绝、复制与共享传播、版本约束、本地修改、链接篡改、保存失败回滚和 Vercel 锁文件保护。
 - Windows 隔离 npm 包安装成功；项目默认路径与自定义目录指向同一共享文件，完整交互确认流程通过；相同物理路径的其他 Agent 会得到提示。
 - 原 LLMConfig skills 与备份比较 changed=0、new=0；未修改原安装的 sk。
