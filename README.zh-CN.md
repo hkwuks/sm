@@ -106,7 +106,7 @@ sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写�
 
 ## Agent skill
 
-仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。拥有此私有仓库访问权限时，可通过 Vercel `skills` 发现或安装：
+仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。可通过 Vercel `skills` 从此公开仓库发现或安装：
 
 ```sh
 npx skills add hkwuks/sm --skill sm

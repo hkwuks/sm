@@ -52,9 +52,9 @@
 ### Step 2 — Document and verify
 - Goal: make the skill discoverable while keeping npm packaging unchanged.
 - Dependencies: Step 1.
-- Files: README.md, README.zh-CN.md, TaskFlowDocs.
+- Files: README.md, README.zh-CN.md, RELEASE.md, TaskFlowDocs.
 - Implementation checklist:
-  - [x] Document private repository discovery in English and Chinese.
+  - [x] Document repository discovery in English and Chinese.
   - [x] Verify discovery, package exclusion, and unchanged user configuration.
 - Acceptance: AC3 and AC4.
 - Verification: isolated skills discovery, npm pack, git status and CLI fixture checks.
@@ -75,6 +75,7 @@ Do not install the new skill into agent configurations or publish npm.
 
 ## Change Log
 - v1: User selected sm usage, repository-only placement and English instructions.
+- v1: User made the repository public and requested merge; updated discovery and release wording to match.
 
 ## Follow-ups
 None.
