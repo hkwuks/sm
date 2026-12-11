@@ -86,6 +86,7 @@
 - 代码自审覆盖路径边界、链接目标、失败回滚和两类锁文件；功能落在现有 CLI 与两个小模块，后续如扩展应继续拆分大型 CLI 文件。
 
 ## Change Log
+- 2026-12-11 reopen — retrieved achieved task `2026-12-11-install-targets` for new work; re-approval required before core changes
 - v1: 实现目录配置、共享和独立模式；26 项测试及隔离打包验证通过。
 - v1: 用户确认默认共享、可选独立及两种目录配置。
 
