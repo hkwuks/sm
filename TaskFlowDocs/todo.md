@@ -41,14 +41,7 @@
 ## 为 sm 项目创建并分发 agent skill
 
 - ID: TF-20261211-637871
-- Status: in_progress
-- Priority: normal
-- Owner: Unknown
-- Source: user request
-- Kind: capability
-- Added: 2026-12-11
-- Updated: 2026-12-11
+- Status: done
 - Goal: 为 sm 项目创建并分发 agent skill
-- Task: `TaskFlowDocs/2026-12-11-sm-skill/`
-- Initial files: plan.md=e902af5c73e100f88a647c5612bb5e54600d9ded3654d03b2fd78754e29b549c prd.md=b6e551cc73bb4d8d50877f10162f6da399ef8dfe97d0ab50c81c10acf4028550
-- Next action: Complete PRD / Spec / Plan and request approval.
+- Task: `TaskFlowDocs/achieved/2026-12-11-sm-skill/`
+- Next action: None — completed and archived.

@@ -1,6 +1,6 @@
 # Plan — Project skill for sm
 > Task version: v1
-> Status: checking
+> Status: completed
 
 ## Spec Pointers
 - spec.md
