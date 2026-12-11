@@ -5,12 +5,12 @@ This index is the authoritative routing and check record for repository document
 | Class | Source path | Phases | Exists | Status |
 | --- | --- | --- | --- | --- |
 | repository-guidance | `README.md` | design,roadmap | yes | ready |
-| repository-guidance | `README.zh-CN.md` | design,roadmap | no | missing |
+| repository-guidance | `README.zh-CN.md` | design,roadmap | yes | ready |
 | repository-rule | `LICENSE` | all | no | missing |
 | repository-rule | `CONTRIBUTING.md` | design,code,review,commit,pr,release | yes | ready |
 | repository-rule | `CODE_STYLE.md` | code,review | yes | ready |
 | repository-guidance | `ROADMAP.md` | design,roadmap,release | no | optional |
-| repository-rule | `.github/pull_request_template.md` | pr | no | missing |
+| repository-rule | `.github/pull_request_template.md` | pr | yes | ready |
 | repository-rule | `.github/CODEOWNERS` | pr,review | no | optional |
 | repository-rule | `CODE_OF_CONDUCT.md` | all | no | optional |
 | repository-rule | `SECURITY.md` | code,review,release | no | optional |

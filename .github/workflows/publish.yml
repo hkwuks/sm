@@ -15,10 +15,14 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Verify the release is from main
+        run: test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)"
       - name: Verify release tag
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}

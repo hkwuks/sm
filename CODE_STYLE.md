@@ -1,7 +1,20 @@
-# 代码规范
+# Code style
 
-- 源码和测试使用 TypeScript、NodeNext 模块和严格类型检查；避免用 `any` 或跳过检查掩盖类型问题。
-- 沿用项目现有的 ESM 导入和单引号风格；保持函数职责清楚，不为假设需求增加兼容分支。
-- 处理文件、链接和外部输入时先验证边界；保护现有数据和本地修改。
-- 不为输出日志引入阻塞运行的调用；不要在日志或仓库中记录令牌、密码等凭据。
-- 对业务行为和错误路径编写有意义的测试，修改后运行贡献指南中的检查。
+## TypeScript
+
+- Keep source and tests in TypeScript with NodeNext modules and strict type checking.
+- Follow the existing ESM imports and single-quote style. Prefer small functions and explicit contracts.
+- Do not use `any`, suppressed type checks, or compatibility code to conceal problems.
+- Do not introduce blocking calls merely to produce logs. Never print credentials or tokens.
+
+## Filesystem safety
+
+- Validate paths, link destinations, and external inputs before acting on them.
+- Preserve local edits and unrelated user data. Handle write failures and recovery paths explicitly.
+- Write meaningful tests for behavior and errors; do not change existing expectations just to make a check pass.
+
+## Documentation
+
+- Use clear English, ATX headings, concise paragraphs, and repository-relative links.
+- Keep the English and Chinese READMEs consistent in features, commands, safety, and limitations.
+- Keep durable repository rules in repository documents and task-specific decisions in TaskFlow task records.

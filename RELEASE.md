@@ -1,19 +1,28 @@
-# 发布说明
+# Release process
 
-本仓库保持私有；npm 包 `@hkwuks/sm` 公开。npm 包含编译后的 JavaScript 和 README，发布前需审阅 `npm pack --dry-run` 输出。
+A release ships previously merged work. Perform it directly in the clean base checkout on `main`; do not create a release branch or a TaskFlow task for the release itself. The GitHub repository remains private. The npm package `@hkwuks/sm` is public and contains compiled JavaScript and the two READMEs.
 
-## 首次发布
+## Prepare
 
-1. 确认已在 npm 登录拥有 `@hkwuks` scope 的账号，并完成账户要求的 2FA。
-2. 合并并检出通过检查的发布提交，确认 `package.json` 中的版本为 `0.0.1`。
-3. 运行 `npm ci`、`npm run typecheck`、`npm test` 和 `npm pack --dry-run`。检查依赖安全公告和打包文件，确认用户数据和凭据未包含在内。
-4. 手动运行 `npm publish --access public`，然后使用 `npm view @hkwuks/sm@0.0.1` 和隔离安装验证。
-5. 在准备下次发布时，为此包配置 npm Trusted Publisher：GitHub 用户 `hkwuks`、仓库 `sm`、工作流 `publish.yml`，允许直接发布。新配置必须在两天内首次成功使用，否则会过期。
+1. Confirm the repository, branch, and remote. Fast-forward the base to `origin/main` and verify the checkout is clean. Confirm the intended changes are merged and base CI passed.
+2. Verify the package version, lockfile, release notes, installation instructions, and known limitations. Both READMEs must describe the same behavior.
+3. Run `npm ci`, `npm run typecheck`, `npm test`, `npm pack --dry-run`, and `npm audit --audit-level=high`. Inspect the package file list; test the package in an isolated prefix. Resolve failures before publishing.
+4. Record the exact release commit and results. Before tagging, verify it is still the current `main` commit and that the intended version tag does not already exist locally or remotely. Never replace an existing release or tag.
 
-## 后续版本
+## First npm release
 
-1. 更新版本和锁文件，提交 PR 并通过检查。
-2. 在合并后的提交上创建与版本完全一致的标签（如 `v0.0.2`），创建并发布 GitHub Release。
-3. `publish.yml` 会校验标签与包版本、运行检查，并通过 npm Trusted Publishing 发布；确认 Actions 及 npm registry 的结果。
+The first release is bootstrapped manually because npm Trusted Publishing is configured on an existing package:
 
-可信发布不需要长期 npm 发布令牌。私有 GitHub 仓库不能生成 npm provenance，因此发布配置关闭 provenance；公开 npm 包仍可正常安装。首次版本手动发布后，不要再发布相同版本。
+1. Confirm that the logged-in npm account can publish in the `@hkwuks` scope and complete its required 2FA.
+2. At the verified `main` commit, publish `0.0.1` using `npm publish --access public`. Check `npm view @hkwuks/sm@0.0.1` and install it in an isolated prefix.
+3. Before a later release, configure an npm Trusted Publisher for GitHub owner `hkwuks`, repository `sm`, workflow `publish.yml`, with direct publishing allowed. A new publisher configuration expires unless it completes its first successful publish within two days, so create it close to the next release.
+
+The first version is already on npm after this bootstrap; do not trigger an automated publish of `0.0.1` again.
+
+## Subsequent releases
+
+1. Merge the version and lockfile update through the normal development process and complete the preparation checks on `main`.
+2. Create an annotated tag `vX.Y.Z` on the verified current `main` commit, push the tag, and create a GitHub Release from it. The version and tag must match.
+3. The Release-published workflow verifies the tag and main commit, runs checks, and publishes using npm Trusted Publishing. Verify the Actions run and npm registry version; install the published package in an isolated prefix.
+
+The publishing workflow uses short-lived OIDC credentials, not a long-lived npm token. npm provenance is disabled because the GitHub repository is private. If publication fails, inspect the workflow and registry before retrying; npm versions cannot be overwritten. Prefer a corrective release over moving or deleting a published tag.

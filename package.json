@@ -25,7 +25,11 @@
     "dist/skillmgr.mjs",
     "dist/targets.mjs",
     "dist/ownership.mjs",
-    "README.md"
+    "README.md",
+    "README.zh-CN.md",
+    "CONTRIBUTING.md",
+    "CODE_STYLE.md",
+    "RELEASE.md"
   ],
   "devDependencies": {
     "@types/node": "22.20.8",
