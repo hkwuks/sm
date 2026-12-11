@@ -50,7 +50,7 @@ sm
                            预览 → 确认 → 应用
 ```
 
-通过菜单或命令配置目标。清单和共享内容位于状态根目录下的 `skill-manager/`。不同 Agent 可以使用不同目录；共享链接或独立副本按登记的 skill 选择。如果多个 Agent 指向相同物理目录，sm 会提示重合。
+通过菜单或命令配置目标。清单和共享内容位于状态根目录下的 `skill-manager/`。共享内容使用 `store/sm` 这样的可读目录；同名但来源或版本不同的 skill 会使用 `store/sm-2` 这样的后缀。不同 Agent 可以使用不同目录；共享链接或独立副本按登记的 skill 选择。如果多个 Agent 指向相同物理目录，sm 会提示重合。共享更新显示的是已登记引用，可能不包含外部链接。
 
 ```powershell
 sm target codex --path 'D:\MySkills\codex\skills'

@@ -201,3 +201,68 @@ test('unregistered agent sharing a physical directory is correctly labeled', asy
   const output: string[]=[]; await list(root,await readManifest(root),s=>output.push(s));
   assert.ok(output.some(s=>s.startsWith('opencode') && s.includes('与 codex 共用目录')));
 });
+
+test('shared storage uses readable names and separates same-name sources', async t => {
+  const {root,source,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo','source-one',{},fetch);
+  await register(root,'claude','demo','source-two',{},fetch);
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true});
+  const first=await fs.realpath(dest('codex')), second=await fs.realpath(dest('claude'));
+  assert.equal(path.basename(first),'demo');
+  assert.equal(path.basename(second),'demo-2');
+  assert.notEqual(first,second);
+  await fs.writeFile(path.join(source,'SKILL.md'),'only first group updates');
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version one/);
+});
+
+test('unmanaged and case-insensitive directory collisions are never taken over', async t => {
+  const {root,fetch,dest}=await fixture(t);
+  const store=path.join(root,'skill-manager','store');
+  await fs.mkdir(path.join(store,'DEMO'),{recursive:true});
+  await fs.writeFile(path.join(store,'DEMO','keep.txt'),'user data');
+  await register(root,'codex','demo','source-one',{},fetch);
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  assert.equal(path.basename(await fs.realpath(dest('codex'))),'demo-2');
+  assert.equal(await fs.readFile(path.join(store,'DEMO','keep.txt'),'utf8'),'user data');
+});
+
+test('tampered shared directory metadata and unexpected target are rejected', async t => {
+  const {root,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo','source-one',{},fetch);
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  const manifest=await readManifest(root);
+  manifest.entries.codex.demo.sharedDir='../outside';
+  await fs.writeFile(path.join(root,'skill-manager','manifest.json'),JSON.stringify(manifest));
+  await assert.rejects(update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true}),/共享记录无效/);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
+});
+
+test('same skill and source with different refs use independent readable stores', async t => {
+  const {root,source,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo','same-source',{ref:'v1'},fetch);
+  await register(root,'claude','demo','same-source',{ref:'v2'},fetch);
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true});
+  assert.equal(path.basename(await fs.realpath(dest('codex'))),'demo');
+  assert.equal(path.basename(await fs.realpath(dest('claude'))),'demo-2');
+  await fs.writeFile(path.join(source,'SKILL.md'),'new v1 content');
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version one/);
+});
+
+test('conflicting group directory records cannot update another group', async t => {
+  const {root,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo','source-one',{},fetch);
+  await register(root,'claude','demo','source-two',{},fetch);
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true});
+  const manifest=await readManifest(root);
+  const a=manifest.entries.codex.demo, b=manifest.entries.claude.demo;
+  assert.ok(a.sharedKey && b.sharedKey && manifest.groups);
+  manifest.groups[b.sharedKey].directory=manifest.groups[a.sharedKey].directory;
+  await fs.writeFile(path.join(root,'skill-manager','manifest.json'),JSON.stringify(manifest));
+  await assert.rejects(update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true}),/多个来源占用/);
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version one/);
+});

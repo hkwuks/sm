@@ -20,9 +20,10 @@ export interface SkillEntry {
   baseline: Snapshot | null;
   mode?: 'shared' | 'copy';
   sharedKey?: string;
+  sharedDir?: string;
   commit?: string | null;
 }
-export interface SharedGroup { baseline: Snapshot | null; commit: string | null }
+export interface SharedGroup { baseline: Snapshot | null; commit: string | null; directory: string }
 export interface Manifest {
   version: 1;
   entries: Record<string, Record<string, SkillEntry>>;

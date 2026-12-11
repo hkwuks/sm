@@ -3,11 +3,11 @@
 ## 支持自定义和 Vercel skills 默认安装目录，默认共享且可选独
 
 - ID: TF-20261211-2d4571
-- Status: promoted
+- Status: in_progress
 - Goal: 支持自定义和 Vercel skills 默认安装目录，默认共享且可选独立副本
 - Task: `TaskFlowDocs/2026-12-11-install-targets/`
 - Next action: Re-approve the new Task version before core changes.
-- Updated: 2026-12-11
+- Updated: 2026-12-12
 
 ## 将 sm CLI 及测试迁移到严格 TypeScript 并编译运行，保留功能
 

@@ -50,7 +50,7 @@ On Windows, use a path such as `D:\MySkills` for `--root`. If PowerShell blocks 
                           preview → confirm → apply
 ```
 
-Choose targets from the menu or configure them directly. The manifest and shared store live in `skill-manager/` under the state root. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap.
+Choose targets from the menu or configure them directly. The manifest and shared store live in `skill-manager/` under the state root. Shared content uses readable directories such as `store/sm`; another source or version with the same name gets a unique suffix such as `store/sm-2`. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap. Shared update reports cover registered references and may not include external links.
 
 ```sh
 sm target codex --path /absolute/path/to/codex/skills
