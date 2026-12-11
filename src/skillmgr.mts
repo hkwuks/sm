@@ -65,7 +65,7 @@ export async function agentDirectory(root: string, agent: string, data: Manifest
   if (!agents.includes(agent)) throw Error('未知 Agent：请先配置安装目录');
   const agentDir = path.join(root, agent), base = path.join(agentDir, 'skills');
   if (!(await assertNoLink(agentDir))?.isDirectory() || !(await assertNoLink(base))?.isDirectory()) throw Error(`Agent skills 目录不存在: ${base}`);
-  return base;
+  return fs.realpath(base);
 }
 export async function targetPath(root: string, agent: string, name: string) {
   validateName(name);

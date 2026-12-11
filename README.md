@@ -1,75 +1,116 @@
-# sm — Agent Skill Manager
+<div align="center">
 
-Node.js 命令行工具：保留每个 Agent 独立的 skill 目录；使用固定版本的 Vercel `skills` 公开 API 将内容下载到临时目录，然后由管理器负责来源、比较、版本约束和更新。
+# sm
 
-## 安装和初始化
+### Manage agent skills without losing control of where they live.
 
-要求 Node.js 22.20 或更新，以及可访问 npm 的网络。在本工具目录执行：
+**Shared when you want it. Independent when you need it. Review before every update.**
 
-```powershell
-npm ci
-npm install -g .
-sm init --root 'D:\MySkills'
-sk
+[![Node.js 22.20+](https://img.shields.io/badge/Node.js-22.20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![TypeScript strict](https://img.shields.io/badge/TypeScript-strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Powered by skills](https://img.shields.io/badge/source-Vercel%20skills-111111?style=for-the-badge)](https://github.com/vercel-labs/skills)
+
+[Get started](#get-started) · [How it works](#how-it-works) · [Commands](#commands) · [CLI versions](#skills-tied-to-a-cli) · [中文](README.zh-CN.md)
+
+</div>
+
+`sm` manages skills for multiple coding agents without replacing their skills directories with one shared directory. Choose a target for each agent, register a source, inspect changes, and apply only the updates you want.
+
+> [!NOTE]
+> The npm package is not published yet. The installation command below applies after the first release.
+
+## Why sm?
+
+- **Per-agent targets.** Use a custom directory or a supported Vercel `skills` project/global default. A custom target must also be configured in the agent itself.
+- **Shared or independent.** Share one copy with links by default, or select an independent copy for an agent. Agents that use the same physical directory cannot have independent versions there.
+- **Preview first.** Registering a source does not modify an installed skill. Updates show a diff and require confirmation before writing.
+- **Protect local work.** Unknown baselines, local changes, conflicting targets, changed link destinations, and skills tracked by Vercel lockfiles prevent automatic takeover or overwrite.
+- **Respect CLI ownership.** Skills tied to a CLI can be bound to a verified CLI version and Git ref; known CLI-managed skills are left to their own tools.
+
+## Get started
+
+Requires Node.js **22.20 or newer** and access to npm. After the package is published:
+
+```sh
+npm install -g @hkwuks/sm
+sm init --root /absolute/path/to/your/config
+sm
 ```
 
-开发时可运行 `npm run typecheck` 和 `npm test`；打包时自动将 TypeScript 编译为 JavaScript。
+On Windows, use a path such as `D:\MySkills` for `--root`. If PowerShell blocks scripts, run `sm.cmd` or `skillmgr.cmd`. The three installed commands, `sm`, `sk`, and `skillmgr`, share the same interface.
 
-也可以安装 npm 包文件：`npm install -g <包文件路径>`。Windows 如 PowerShell 禁止执行脚本，可用 `skillmgr.cmd`。卸载命令：`npm uninstall -g agent-skill-manager`。
+`init` records the state root without changing skills. The configuration is stored under `%APPDATA%\skillmgr\config.json` on Windows. An existing different configuration is not overwritten. Use `SKILLMGR_ROOT` or `--root` for a temporary override; `--root` takes precedence.
 
-初始化只记录目标路径，不修改 skill。配置默认保存在 Windows 的 `%APPDATA%\skillmgr\config.json`。如已存在不同配置，初始化不会覆盖。`SKILLMGR_ROOT` 环境变量或者命令行 `--root` 可临时指定目录；命令行优先。
+## How it works
 
-## 日常使用
-
-输入 `sm` 打开菜单。选择“管理安装目录”，可以给每个 Agent 选择自定义目录、Vercel 全局默认目录或 Vercel 项目默认目录。
-
-- 自定义目录只决定文件存放位置，Agent 自己必须配置为能读取该目录。
-- Vercel 默认路径由其公开 API 提供；项目模式需要项目根目录，全局模式使用当前用户目录。
-- 多个 Agent 可能实际指向同一目录，例如部分项目级默认都使用 `.agents/skills`；工具会提示，此时无法在这个目录中为它们保存不同版本。
-- 可以输入其他 Vercel Agent ID；运行 `sm agents` 查看清单。
-
-添加 skill 时默认采用**共享模式**：同一来源、ref 和 CLI 规则的 skill 存在一份共享文件，各 Agent 目录使用链接。更新前会显示受影响的已登记 Agent。也可在添加时选择**独立副本**，分别更新。若目标路径本身相同，不能通过复制制造独立性。
-
-```powershell
-sm                     # 交互菜单
-sm list                # 查看
-sm add                 # 交互式添加来源和选择存放方式
-sm check               # 检查已登记 skill
-sm diff                # 交互式查看差异
-sm up                  # 交互式更新，需确认
-sm targets             # 查看当前 Agent 目标目录
-sm agents              # 查看可选择默认目录的 Agent
+```text
+  Agent targets               sm state root              Source
+  ┌───────────────┐          ┌──────────────┐          ┌──────────────┐
+  │ Codex skills  │─┐        │ manifest     │          │ Git / local  │
+  │ Claude skills │─┼───────▶│ shared store │◀─────────│ via skills   │
+  │ Other agents  │─┘        └──────────────┘          └──────────────┘
+  └───────────────┘                │
+                          preview → confirm → apply
 ```
 
-清单和共享内容位于初始化的状态根目录下的 `skill-manager/`。配置中的 Agent 目标如有符号链接或 junction，工具会记录其解析路径；目标变化后会拒绝操作。不要将私有来源凭据写入地址。
+Choose targets from the menu or configure them directly. The manifest and shared store live in `skill-manager/` under the state root. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap.
 
-登记来源不会修改 skill。现有内容只有与来源的整个文件树一致时才会记录基线；未知基线、本地修改和与其他记录的目标冲突都会阻止覆盖。Vercel 默认路径如已有 `skills-lock.json` 或全局锁中记录了相同 skill，工具拒绝自动接管；不会修改这些锁文件。不同管理器的锁文件不做双向同步。
-
-共享路径更新会影响所有指向它的链接，列表只保证显示本工具记录的引用。共享目录若由外部修改或链接目标改变，将停止更新。
-
-高级命令（安装目录须用绝对路径）：
-
-```powershell
-sm target codex --path 'D:\MySkills\codex'
+```sh
+sm target codex --path /absolute/path/to/codex/skills
 sm target claude --scope global
-sm target codex --scope project --project 'D:\MyProject'
-sm add-source <skill名> <来源> --agent codex --mode copy  # 独立副本
+sm target codex --scope project --project /absolute/path/to/project
 ```
 
-## CLI 版本
+Default paths come from the installed Vercel `skills` API. Run `sm agents` to list supported IDs. For a target with a symlink or Windows junction, sm records its resolved path and stops if that destination changes.
 
-部分 skill 与配套工具版本相关，不能假设 `SKILL.md` 中的版本号就是 CLI 版本号。
+## Commands
 
-- `lark-*` 默认按外部 CLI 管理而不接受通用登记或覆盖；现有 `lark-shared` 的规则要求使用 `lark-cli update` 同步更新。不同 skill 的实际归属应先核实，管理器不会自动运行该更新。
-- `agent-browser` 的 skill 工作流由当前 CLI 提供，不接受通用登记或覆盖。使用 `agent-browser skills get core` 获取对应版本的内容。
-- 其他 skill 如果在 frontmatter 的 `metadata.requires.bins` 声明 CLI，需要同时提供 **你已经核实为匹配关系**的 CLI 名称、完整版本和上游 Git ref。工具在登记、检查和更新时调用该 CLI 的 `--version`，版本不同、无法读取或缺少匹配规则都会停止。来源含多个声明的 CLI 时暂不支持通用更新。
+| Command | Purpose |
+| --- | --- |
+| `sm` | Open the interactive menu |
+| `sm list` | List skills and their management status |
+| `sm add` | Interactively register a source and storage mode |
+| `sm check` | Check registered skills for updates |
+| `sm diff` | Choose a skill and preview changes |
+| `sm up` | Choose a skill, preview, and confirm an update |
+| `sm targets` | Show configured agent targets and overlaps |
+| `sm agents` | List agent IDs supported by Vercel `skills` |
 
-```powershell
-sm add-source <skill名> <来源> --agent codex --ref <已核实的git标签或提交> --cli <cli名称> --cli-version <完整版本号>
+For scripting or explicit selection:
+
+```sh
+sm add-source <skill> <source> --agent codex --mode copy
+sm diff <skill> --agent codex
+sm update <skill> --agent codex --apply
 ```
 
-来源 ref 与 CLI 版本的匹配关系必须来自上游文档或维护者确认，工具不会自行推断。未声明依赖且正文中才提到的 CLI 无法自动识别；登记前应自行核实。工具不会安装或更新 CLI，不调用原生 CLI 的更新命令。
+A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm.
 
-## 数据保护与恢复
+## Skills tied to a CLI
 
-操作不会遍历 skill 内符号链接或 junction。并发写入使用目录锁。异常写入时尽量恢复旧目录。突发进程终止或断电可能留下 `.skillmgr-old-*`、`.skillmgr-new-*` 或 `.skillmgr-lock`；不要直接删除，先确认没有其他进程，再检查旧目录并恢复。系统目录、插件缓存及未登记的 skill 不接管。
+Some skills must match a specific CLI version. Do not assume a version in `SKILL.md` proves that relationship.
+
+- `lark-*` is treated as externally managed; check ownership and use the appropriate `lark-cli` workflow. The existing `lark-shared` rules specify `lark-cli update`.
+- `agent-browser` is managed by its CLI. Use `agent-browser skills get core` for the matching skill.
+- For other skills declaring `metadata.requires.bins`, provide the verified CLI name, exact version, and matching upstream Git ref. sm checks the installed CLI version during registration, checks, and updates. Multiple declared CLIs are not supported by this general update path.
+
+```sh
+sm add-source <skill> <source> --agent codex --ref <git-ref> --cli <cli-name> --cli-version <exact-version>
+```
+
+The CLI-to-ref relationship must come from upstream documentation or the maintainer; sm does not infer it. CLI dependencies mentioned only in prose cannot be detected automatically. sm does not install or update the CLI.
+
+## Data protection and recovery
+
+sm does not traverse symlinks or junctions inside a skill. A directory lock prevents concurrent writes, and failed writes attempt to restore the old directory. A crash or power loss may leave `.skillmgr-old-*`, `.skillmgr-new-*`, or `.skillmgr-lock`: first ensure no operation is running, then inspect and restore the old directory before removing anything. System directories, plugin caches, and unregistered skills are not automatically taken over. Do not put source credentials in URLs.
+
+## Develop
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm pack --dry-run
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_STYLE.md](CODE_STYLE.md), and [RELEASE.md](RELEASE.md). To uninstall the published package, run `npm uninstall -g @hkwuks/sm`.
