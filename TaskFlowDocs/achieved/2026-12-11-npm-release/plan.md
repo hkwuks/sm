@@ -1,6 +1,6 @@
 # Plan — Separate security audit from CI gates
 > Task version: v2
-> Status: checking
+> Status: completed
 
 ## Spec Pointers
 - spec.md

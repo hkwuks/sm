@@ -1,6 +1,6 @@
 # Separate security audit from CI gates
 > Task version: v2
-> Status: checking
+> Status: completed
 
 ## Goal
 Follow the user's approved direction: keep dependency security reporting visible but non-blocking, while build, type checks, tests and packing remain required.
