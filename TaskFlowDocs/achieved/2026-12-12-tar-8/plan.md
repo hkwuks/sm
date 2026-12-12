@@ -1,6 +1,6 @@
 # Plan — 提前升级 tar
 > Task version: v1
-> Status: checking
+> Status: completed
 
 No spec required — one dependency and its packaging and verification path.
 
