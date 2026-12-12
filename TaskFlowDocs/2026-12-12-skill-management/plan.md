@@ -48,48 +48,48 @@
 - Dependencies: 当前计划批准。
 - Files: CLI、适配模块、测试。
 - Implementation checklist:
-  - [ ] 对比 listSkills、removeSkills、detectAgents、searchSkills 的目标路径、锁、错误和副作用。
-  - [ ] 实际接入适用能力，删除等价的重复代码；不适用的调用记录具体原因，不伪造复用率。
+  - [x] 对比 listSkills、removeSkills、detectAgents、searchSkills 的目标路径、锁、错误和副作用。
+  - [x] 实际接入适用能力，删除等价的重复代码；不适用的调用记录具体原因，不伪造复用率。
 - Acceptance: AC1、AC5。
 - Verification: 公共 API 隔离测试与现有回归测试。
 - Rollback: 回退 API 接入。
-- Status: pending
+- Status: done
 
 ### Step 2 — 预览与列表修复
 - Goal: 已登记未安装可见；共享内容本地修改仍可预览但不能覆盖。
 - Dependencies: Step 1 的数据边界。
 - Files: CLI 和测试。
 - Implementation checklist:
-  - [ ] 在共享模式先显示当前与上游差异和基线不一致信息，再拒绝不安全应用。
-  - [ ] 合并已登记状态与真实路径，显示缺失/待安装项。
+  - [x] 在共享模式先显示当前与上游差异和基线不一致信息，再拒绝不安全应用。
+  - [x] 合并已登记状态与真实路径，显示缺失/待安装项。
 - Acceptance: AC4、AC5。
 - Verification: 隔离复现和安全拒绝后文件字节及 manifest 不变。
 - Rollback: 回退该步骤。
-- Status: pending
+- Status: done
 
 ### Step 3 — 事务与备份基础
 - Goal: 明确备份路径、状态快照、确认后再次验证和可恢复事务。
 - Dependencies: Step 1 的所有权分析。
 - Files: CLI、必要的事务模块和测试。
 - Implementation checklist:
-  - [ ] 实现按任务范围保存内容、链接信息和清单的备份；跨盘使用可验证复制，防冲突与路径越界。
-  - [ ] 验证中途错误、保存失败、用户取消和恢复材料保留。
+  - [x] 实现按任务范围保存内容、链接信息和清单的备份；跨盘使用可验证复制，防冲突与路径越界。
+  - [x] 验证中途错误、保存失败、用户取消和恢复材料保留。
 - Acceptance: AC2、AC3、AC5。
 - Verification: 在独立目录注入失败并核对文件树和 manifest。
 - Rollback: 回退事务代码，真实数据不受影响。
-- Status: pending
+- Status: done
 
 ### Step 4 — 安全删除
 - Goal: 提供单 Agent 删除与最后共享引用的单独确认。
 - Dependencies: Steps 1–3。
 - Files: CLI、类型、测试。
 - Implementation checklist:
-  - [ ] `rm` 先预览；apply 时重新验证、锁定并确认；识别同物理目录和其他登记引用。
-  - [ ] 本地修改或未知基线时展示差异后停止；最后引用是否删除共享内容单独确认。
+  - [x] `rm` 先预览；apply 时重新验证、锁定并确认；识别同物理目录和其他登记引用。
+  - [x] 本地修改或未知基线时展示差异后停止；最后引用是否删除共享内容单独确认。
 - Acceptance: AC2、AC5。
 - Verification: 独立副本、共享多引用/最后引用、同路径、修改、取消、外部所有权及注入失败集成测试。
 - Rollback: 利用 Step 3 的备份和事务恢复。
-- Status: pending
+- Status: done
 
 ### Step 5 — 已登记 Agent 目标迁移
 - Goal: 预览、备份并整体迁移该 Agent 的受管理 skill。
@@ -131,6 +131,9 @@
 - Steps 1–2 完成后检查 API 语义和本地修改保护；Steps 3–5 完成后演练共享删除与迁移失败恢复；Step 7 进行包与 CI 验证。
 
 ## Verification / Review
+- v1 进行中：调用 skills 公开 `searchSkills` 和 `detectAgents`，用隔离实验确认 `listSkills`/`removeSkills` 只能依据其自身目标和锁文件，不能直接替代 sm 自定义状态操作；无可安全移除的同语义删除代码，不虚报代码减少。
+- v1 进行中：登记未安装列表、共享内容本地修改预览、删除预览/取消、独立副本、共享多引用和最后引用、非 TTY、安全备份及失败回滚测试通过；当前 47 项测试通过。
+- v1 进行中：目标迁移多 skill、同路径引用、已修改/冲突和保存失败回滚已进行隔离测试；跨盘与真实 CLI 验证待完成。
 - 上一轮隔离实验已复现 list、共享 diff、目标变更及旧 npm 版本不兼容；本轮仍需基于新实现验证。
 - 公开 API 对照实验：installSkills/listSkills/removeSkills 在 project/.agents/skills 内处理锁定 skill；另一个自定义目录中的同名文件不受影响，因此不能将 removeSkills 直接当作 sm 自定义路径删除实现。
 
