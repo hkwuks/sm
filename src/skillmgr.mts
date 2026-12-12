@@ -6,13 +6,13 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
-import { parseArgs } from 'node:util';
+import { parseArgs, stripVTControlCharacters } from 'node:util';
 import { createTwoFilesPatch } from 'diff';
 import { parse as parseYaml } from 'yaml';
 import { resolveSource, installSkills, getSupportedAgents, detectAgents, searchSkills } from 'skills';
 import { targetRecord, verifyTarget, nestedPaths, resolvedDirectory } from './targets.mjs';
 import { assertNotExternallyManaged } from './ownership.mjs';
-import type { Manifest, SkillEntry, Snapshot, RegisterOptions, UpdateOptions, FetchSkill, VersionReader, StageResult, Log, Ask, TargetOptions } from './types.mjs';
+import type { Manifest, SkillEntry, Snapshot, RegisterOptions, UpdateOptions, FetchSkill, VersionReader, StageResult, Log, Ask, TargetOptions, ChangeOptions } from './types.mjs';
 
 export const agents = ['codex', 'claude', 'dsh', 'opencode'];
 
@@ -74,6 +74,7 @@ export async function targetPath(root: string, agent: string, name: string) {
 const manifestPath = (root: string) => path.join(root, 'skill-manager', 'manifest.json');
 export async function readManifest(root: string): Promise<Manifest> {
   const file = manifestPath(root);
+  await assertNoLink(path.dirname(file));
   const stat = await assertNoLink(file);
   if (!stat) return {version: 1, entries: {}};
   const obj = JSON.parse(await fs.readFile(file, 'utf8'));
@@ -82,7 +83,9 @@ export async function readManifest(root: string): Promise<Manifest> {
 }
 export async function saveManifest(root: string, data: Manifest) {
   const file = manifestPath(root), tmp = path.join(path.dirname(file), `.manifest-${uid()}.tmp`);
+  await assertNoLink(path.dirname(file));
   await fs.mkdir(path.dirname(file), {recursive: true});
+  await assertNoLink(path.dirname(file));
   try {
     await fs.writeFile(tmp, JSON.stringify(data, null, 2) + '\n', {flag: 'wx'});
     await fs.rename(tmp, file);
@@ -90,7 +93,9 @@ export async function saveManifest(root: string, data: Manifest) {
 }
 export async function withLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
   const parent = path.dirname(manifestPath(root)), lock = path.join(parent, '.skillmgr-lock');
+  await assertNoLink(parent);
   await fs.mkdir(parent, {recursive: true});
+  await assertNoLink(parent);
   try { await fs.mkdir(lock); } catch (err) { if (err instanceof Error && 'code' in err && err.code === 'EEXIST') throw Error(`另一个操作正在运行或锁未清理: ${lock}`); throw err; }
   try { return await fn(); } finally { await fs.rmdir(lock); }
 }
@@ -140,23 +145,35 @@ async function protectExternal(root: string,data: Manifest,agent: string,name: s
   for (const dir of paths) await assertNotExternallyManaged(dir,name);
 }
 function getEntry(data: Manifest, agent: string, name: string): SkillEntry | null { return Object.hasOwn(data.entries, agent) && Object.hasOwn(data.entries[agent], name) ? data.entries[agent][name] : null; }
-export async function list(root: string, data: Manifest, log: Log = output) {
+interface InventoryRow {
+  agent: string;
+  name?: string;
+  directory?: string;
+  source?: string;
+  mode?: 'shared' | 'copy';
+  owner?: string;
+  status: 'installed' | 'unregistered' | 'missing' | 'external' | 'invalid-link' | 'unavailable';
+  detail?: string;
+}
+export async function list(root: string, data: Manifest, log: Log = output, collect?: (row: InventoryRow) => void) {
   const knownAgents = [...new Set([...agents, ...Object.keys(data.targets ?? {})])];
   for (const agent of knownAgents) {
     let dir;
-    try { dir = await agentDirectory(root, agent, data); } catch (error) { log(`${agent}: ${errorMessage(error)}`); continue; }
+    try { dir = await agentDirectory(root, agent, data); } catch (error) { log(`${agent}: ${errorMessage(error)}`); collect?.({agent,status:'unavailable',detail:errorMessage(error)});continue; }
     const exists = await statSafe(dir);
-    if (!exists) log(`${agent}: 目录不存在`);
+    if (!exists) {log(`${agent}: 目录不存在`);collect?.({agent,directory:dir,status:'unavailable',detail:'目录不存在'});}
     const seen = new Set<string>();
     for (const ent of (exists ? await fs.readdir(dir, {withFileTypes: true}) : []).sort((a,b) => a.name.localeCompare(b.name))) {
       if (ent.name.startsWith('.') || (!ent.isDirectory() && !ent.isSymbolicLink())) continue;
       seen.add(process.platform === 'win32' ? ent.name.toLowerCase() : ent.name);
       const owner = nativeOwner(ent.name), entry = getEntry(data, agent, ent.name);
       let label = owner ? 'CLI 管理: ' + owner : entry?.source ?? '未登记';
+      let status: InventoryRow['status'] = owner ? 'external' : entry ? 'installed' : 'unregistered';
+      let detail: string | undefined;
       if (ent.isSymbolicLink()) {
         if (entry?.mode === 'shared') {
           try { await inspectTarget(root, ent.name, entry, path.join(dir, ent.name)); label += ' [共享]'; }
-          catch (error) { label += ' [链接异常: ' + errorMessage(error) + ']'; }
+          catch (error) { detail=errorMessage(error);status='invalid-link';label += ' [链接异常: ' + detail + ']'; }
         } else {
           let related = null;
           if (!entry) {
@@ -166,13 +183,19 @@ export async function list(root: string, data: Manifest, log: Log = output) {
               try { await inspectTarget(root,ent.name,other,path.join(dir,ent.name)); related=peer; break; } catch {}
             }
           }
-          label += related ? ` [与 ${related} 共用目录]` : ' [外部链接]';
+          detail=related ? `与 ${related} 共用目录` : '外部链接';
+          status='external';
+          label += ' ['+detail+']';
         }
       } else if (entry?.mode === 'copy') label += ' [独立]';
       log(`${agent.padEnd(9)} ${ent.name.padEnd(35)} ${label}`);
+      collect?.({agent,name:ent.name,directory:path.join(dir,ent.name),source:entry?.source,mode:entry?.mode,owner:owner??undefined,status,detail});
     }
     for (const [name, entry] of Object.entries(data.entries[agent] ?? {})) {
-      if (!seen.has(process.platform === 'win32' ? name.toLowerCase() : name)) log(`${agent.padEnd(9)} ${name.padEnd(35)} ${entry.source} [已登记，未安装或缺失]`);
+      if (!seen.has(process.platform === 'win32' ? name.toLowerCase() : name)) {
+        log(`${agent.padEnd(9)} ${name.padEnd(35)} ${entry.source} [已登记，未安装或缺失]`);
+        collect?.({agent,name,directory:path.join(dir,name),source:entry.source,mode:entry.mode,status:'missing'});
+      }
     }
   }
 }
@@ -282,9 +305,10 @@ export async function sameDestinationPeers(root: string, data: Manifest, agent: 
   }
   return peers.sort();
 }
-async function reportDestinationPeers(root: string,data: Manifest,agent: string,name: string) {
+async function reportDestinationPeers(root: string,data: Manifest,agent: string,name: string, log: Log = output) {
   const peers=await sameDestinationPeers(root,data,agent,name);
-  if (peers.length) output(`注意：${peers.join(', ')} 也配置为同一目录，可能同时读取该 skill。`);
+  if (peers.length) log(`注意：${peers.join(', ')} 也配置为同一目录，可能同时读取该 skill。`);
+  return peers;
 }
 async function ensureNoCollision(root: string, data: Manifest, agent: string, name: string, entry: SkillEntry) {
   const dest = await targetPath(root, agent, name), conflicts = [];
@@ -312,6 +336,7 @@ async function linkedRefs(root: string, data: Manifest, name: string, key: strin
   return refs.sort((a,b) => a.agent.localeCompare(b.agent));
 }
 async function updateShared(root: string, data: Manifest, agent: string, name: string, entry: SkillEntry, dest: string, opts: UpdateOptions) {
+  const log = opts.log ?? output;
   await ensureNoCollision(root, data, agent, name, entry);
   const canonical = await sharedLocation(root, name, entry);
   const sharedKey = entry.sharedKey;
@@ -326,24 +351,25 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
   return inStage(entry, name, async ({dir, commit}) => {
     const remote = await snapshot(dir);
     await verifyDeclaredCli(entry, [dir, ...(before.content ? [dest] : [])]);
-    output(`${agent}/${name}：共享模式，实际共享目录 ${canonical}`);
+    log(`${agent}/${name}：共享模式，实际共享目录 ${canonical}`);
     const affected = [...new Set([agent, ...refs.map(x=>x.agent)])];
-    output(`更新影响的已登记 Agent: ${affected.join(', ')}`);
-    await reportDestinationPeers(root,data,agent,name);
-    await showDiff(dest, dir, before.content, remote, opts.details !== false);
+    log(`更新影响的已登记 Agent: ${affected.join(', ')}`);
+    const peers = await reportDestinationPeers(root,data,agent,name,log);
+    await showDiff(dest, dir, before.content, remote, opts.details !== false, log);
     if (storeConflict || targetConflict) {
       const baseline = storeConflict ? group.baseline : entry.baseline;
       const current = storeConflict ? stored : before.content;
       const changed = changeList(baseline, current);
-      output(baseline === null ? '基线未知，无法确认本地修改。' : `相对登记基线的变化: ${changed.map(x => x.name).join(', ') || '内容缺失'}`);
-      if (opts.apply) throw Error(storeConflict ? '共享内容缺失或有本地修改，拒绝覆盖' : '基线未知或本地有修改，拒绝覆盖');
-      output('仅预览；本地修改或未知基线将阻止应用。');
+      log(baseline === null ? '基线未知，无法确认本地修改。' : `相对登记基线的变化: ${changed.map(x => x.name).join(', ') || '内容缺失'}`);
+      if (opts.apply || opts.review) throw Error(storeConflict ? '共享内容缺失或有本地修改，拒绝覆盖' : '基线未知或本地有修改，拒绝覆盖');
+      log('仅预览；本地修改或未知基线将阻止应用。');
       return;
     }
-    if (before.kind !== 'link') output(`将创建共享链接: ${dest}`);
-    if (!opts.apply) { output('仅预览；使用 --apply 并确认后应用。'); return; }
-    if (before.kind === 'link' && same(stored, remote)) { output('无需更新。'); return; }
-    if (!await (opts.confirm ?? confirmation)()) throw Error('已取消更新');
+    if (before.kind !== 'link') log(`将创建共享链接: ${dest}`);
+    if (before.kind === 'link' && same(stored, remote)) { log('无需更新。'); return; }
+    opts.review?.({dest, canonical, affected, peers, refs, before, stored, remote, commit, entry, manifest: data});
+    if (!opts.apply) { log('仅预览；使用 --apply 并确认后应用。'); return; }
+    if (!opts.review && !await (opts.confirm ?? confirmation)()) throw Error('已取消更新');
     const storeParent = path.dirname(canonical), destParent = path.dirname(dest);
     await fs.mkdir(storeParent,{recursive:true}); await fs.mkdir(destParent,{recursive:true});
     await sharedLocation(root, name, entry);
@@ -377,18 +403,20 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
     } finally { await fs.rm(next,{recursive:true,force:true}); }
     if (targetMoved) await fs.rm(oldTarget,{recursive:true});
     if (storedMoved) await fs.rm(oldStore,{recursive:true});
-    output('共享更新完成。');
+    log('共享更新完成。');
   }, opts.fetch);
 }
 
 export async function register(root: string, agent: string, name: string, source: string, options: RegisterOptions = {}, fetch?: FetchSkill) {
+  const log = options.log ?? output;
   const owner = nativeOwner(name);
   if (owner) throw Error(`该 skill 由 CLI 维护，禁止通过通用来源覆盖。${owner}`);
   safeSource(source);
   if (Boolean(options.cli) !== Boolean(options.cliVersion) || (options.cli && !options.ref)) throw Error('CLI 绑定必须同时指定 --cli、--cli-version 和已验证的 --ref');
   if (options.cliVersion && !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(options.cliVersion)) throw Error('CLI 版本必须是完整版本号');
-  await withLock(root, async () => {
+  const run = async () => {
     const data = await readManifest(root), dest = await targetPath(root, agent, name);
+    const manifest = JSON.stringify(data);
     if (getEntry(data, agent, name)) throw Error('已登记；不会覆盖原登记信息');
     await protectExternal(root,data,agent,name);
     const mode = options.mode ?? 'shared';
@@ -405,21 +433,31 @@ export async function register(root: string, agent: string, name: string, source
     await ensureNoCollision(root,data,agent,name,entry);
     if (entry.cli) await verifyCli(entry, options.getVersion);
     await inStage(entry, name, async ({dir, commit}) => {
-      const local = (await inspectTarget(root,name,entry,dest)).content, remote = await snapshot(dir);
+      const before = await inspectTarget(root,name,entry,dest), local = before.content, remote = await snapshot(dir);
       await verifyDeclaredCli(entry, [dir, ...(local ? [dest] : [])]);
       entry.baseline = local !== null && same(local, remote) ? local : null;
       entry.commit = commit;
       data.entries[agent] ??= {};
       data.entries[agent][name] = entry;
+      log(`${agent}/${name}：${source} → ${dest}（${mode}）`);
+      const peers = await reportDestinationPeers(root,data,agent,name,log);
+      const canonical = mode === 'shared' ? await sharedLocation(root,name,entry) : null;
+      if (canonical) log(`实际共享目录 ${canonical}`);
+      options.review?.({dest, canonical, manifest, entry, before, remote, peers});
+      if (local === null) log('目标不存在；登记后可预览并安装。');
+      else if (entry.baseline === null) { log('基线未知，不允许覆盖；请核对差异。'); await showDiff(dest, dir, local, remote, false, log); }
+      else log('内容一致，可建立基线。');
+      if (options.apply === false) return;
+      await protectExternal(root,data,agent,name);
+      const current = await inspectTarget(root,name,entry,dest);
+      if (!same(before,current) || JSON.stringify(await readManifest(root)) !== manifest || !samePhysical(await targetPath(root,agent,name),dest)) throw Error('登记期间配置或文件已变化');
       await saveManifest(root, data);
-      if (local === null) output('已登记；目标不存在，可预览后安装。');
-      else if (entry.baseline === null) { output('基线未知，不允许覆盖；请核对差异。'); await showDiff(dest, dir, local, remote, false); }
-      else output('内容一致，已建立基线。');
+      log('已登记来源。');
     }, fetch);
-  });
+  };
+  return options.apply === false ? run() : withLock(root,run);
 }
-export interface ManagementOptions {
-  apply?: boolean;
+export interface ManagementOptions extends ChangeOptions {
   confirm?: () => Promise<boolean>;
   confirmShared?: () => Promise<boolean>;
   save?: (root: string, data: Manifest) => Promise<void>;
@@ -454,26 +492,27 @@ async function backupState(root: string, data: Manifest, paths: string[], label:
   } catch (error) { throw Error(`备份未完成，保留检查材料 ${backup}: ${errorMessage(error)}`); }
 }
 
-async function discardHeld(held: string, kind: 'link'|'directory', content: Snapshot | null, linkTarget: string | null) {
+async function discardHeld(held: string, kind: 'link'|'directory', content: Snapshot | null, linkTarget: string | null, log: Log = output) {
   try {
     const info=await statSafe(held);
     if (!info) return;
     const matches=kind === 'link' ? info.isSymbolicLink() && await fs.readlink(held) === linkTarget : !info.isSymbolicLink() && same(await snapshot(held),content);
-    if (!matches) {output(`待清理对象已变化，保留供检查: ${held}`);return;}
+    if (!matches) {log(`待清理对象已变化，保留供检查: ${held}`);return;}
     await fs.rm(held,{recursive:true,force:true});
-  } catch(error) {output(`清理未完成，保留 ${held}: ${errorMessage(error)}`);}
+  } catch(error) {log(`清理未完成，保留 ${held}: ${errorMessage(error)}`);}
 }
 
-async function reportModified(entry: SkillEntry, name: string, dir: string, baseline: Snapshot | null, actual: Snapshot | null, fetch?: FetchSkill) {
-  if (baseline === null) output('基线未知，不能确定已修改文件。');
-  else output(`相对登记基线的变化: ${changeList(baseline,actual).map(x=>x.name).join(', ') || '内容缺失'}`);
+async function reportModified(entry: SkillEntry, name: string, dir: string, baseline: Snapshot | null, actual: Snapshot | null, fetch?: FetchSkill, log: Log = output) {
+  if (baseline === null) log('基线未知，不能确定已修改文件。');
+  else log(`相对登记基线的变化: ${changeList(baseline,actual).map(x=>x.name).join(', ') || '内容缺失'}`);
   if (actual !== null) {
-    try { await inStage(entry,name,async ({dir:upstream})=>showDiff(dir,upstream,actual,await snapshot(upstream)),fetch); }
-    catch (error) { output(`无法获取上游差异: ${errorMessage(error)}`); }
+    try { await inStage(entry,name,async ({dir:upstream})=>showDiff(dir,upstream,actual,await snapshot(upstream),true,log),fetch); }
+    catch (error) { log(`无法获取上游差异: ${errorMessage(error)}`); }
   }
 }
 
 export async function remove(root: string, agent: string, name: string, opts: ManagementOptions = {}) {
+  const log = opts.log ?? output;
   validateName(name);
   const run = async () => {
     const data = await readManifest(root), entry = getEntry(data,agent,name);
@@ -491,23 +530,24 @@ export async function remove(root: string, agent: string, name: string, opts: Ma
     const conflict = shared && group ? (stored === null ? group.baseline !== null : group.baseline === null || !same(stored,group.baseline)) : false;
     const localConflict = before.kind === 'directory' && (entry.baseline === null || !same(before.content,entry.baseline));
     if (conflict || localConflict) {
-      await reportModified(entry,name,conflict ? shared! : dest,conflict ? group!.baseline : entry.baseline,conflict ? stored : before.content,opts.fetch);
+      await reportModified(entry,name,conflict ? shared! : dest,conflict ? group!.baseline : entry.baseline,conflict ? stored : before.content,opts.fetch,log);
       throw Error('基线未知或本地有修改，拒绝删除');
     }
     const peers = await sameDestinationPeers(root,data,agent,name);
     const registered = Object.entries(data.entries).flatMap(([other,entries]) => other !== agent && entries[name]?.sharedKey === entry.sharedKey && entry.sharedKey ? [other] : []);
     const keepTarget = peers.length > 0;
     const lastShared = Boolean(shared && stored !== null && registered.length === 0 && !keepTarget);
-    output(`删除预览: ${agent}/${name}，目标 ${dest}`);
-    output(`备份目录: ${path.join(root, 'skill-manager', 'backups')}`);
-    if (peers.length) output(`共用同一目标的 Agent: ${peers.join(', ')}；将保留目标文件。`);
-    if (registered.length) output(`共享引用保留: ${registered.join(', ')}`);
-    if (lastShared) output(`这是最后一个已登记共享引用；共享内容 ${shared} 是否删除将另行确认，外部引用无法完全枚举。`);
-    if (!opts.apply) {output('仅预览；使用 --apply 并确认后执行。'); return;}
-    if (!await (opts.confirm ?? (()=>confirmation('确认删除该 Agent 的登记和目标？输入 yes 继续: ')))()) throw Error('已取消删除');
-    const deleteShared = lastShared && await (opts.confirmShared ?? (()=>confirmation('同时删除最后的共享内容？输入 yes 删除，其他输入保留: ')))();
+    log(`删除预览: ${agent}/${name}，目标 ${dest}`);
+    log(`备份目录: ${path.join(root, 'skill-manager', 'backups')}`);
+    if (peers.length) log(`共用同一目标的 Agent: ${peers.join(', ')}；将保留目标文件。`);
+    if (registered.length) log(`共享引用保留: ${registered.join(', ')}`);
+    if (lastShared) log(`这是最后一个已登记共享引用；共享内容 ${shared} 是否删除将另行确认，外部引用无法完全枚举。`);
+    opts.review?.({dest, shared, before, oldLink, stored, peers, registered, lastShared, manifest: data});
+    if (!opts.apply) {log('仅预览；使用 --apply 并确认后执行。'); return;}
+    if (!opts.review && !await (opts.confirm ?? (()=>confirmation('确认删除该 Agent 的登记和目标？输入 yes 继续: ')))()) throw Error('已取消删除');
+    const deleteShared = !opts.review && lastShared && await (opts.confirmShared ?? (()=>confirmation('同时删除最后的共享内容？输入 yes 删除，其他输入保留: ')))();
     const backup = await backupState(root,data,[dest,...(shared ? [shared] : [])],`remove-${name}`);
-    output(`备份: ${backup}`);
+    log(`备份: ${backup}`);
     await protectExternal(root,data,agent,name);
     if (JSON.stringify(await readManifest(root)) !== JSON.stringify(data) || !samePhysical(await targetPath(root,agent,name),dest)) throw Error('确认期间配置或目标变化，取消删除');
     const after = await inspectTarget(root,name,entry,dest);
@@ -528,9 +568,80 @@ export async function remove(root: string, agent: string, name: string, opts: Ma
       try {const current=JSON.stringify(await readManifest(root));if(current !== priorManifest) {if(current !== JSON.stringify(data) || failures.length) throw Error('清单已变化或文件恢复失败，请根据备份检查');await saveManifest(root,JSON.parse(priorManifest));}} catch(e) {failures.push(errorMessage(e));}
       throw Error(`删除失败，已尝试恢复；备份: ${backup}；${errorMessage(error)}${failures.length ? `；恢复失败: ${failures.join('; ')}` : ''}`);
     }
-    if (targetMoved) await discardHeld(hold,before.kind === 'link' ? 'link' : 'directory',before.content,oldLink);
-    if (storeMoved && storeHold) await discardHeld(storeHold,'directory',stored,null);
-    output(deleteShared ? '删除完成；共享内容已删除。' : shared ? '删除完成；其他引用和共享内容已保留。' : '删除完成。');
+    if (targetMoved) await discardHeld(hold,before.kind === 'link' ? 'link' : 'directory',before.content,oldLink,log);
+    if (storeMoved && storeHold) await discardHeld(storeHold,'directory',stored,null,log);
+    log(deleteShared ? '删除完成；共享内容已删除。' : shared ? '删除完成；其他引用和共享内容已保留。' : '删除完成。');
+  };
+  return opts.apply ? withLock(root,run) : run();
+}
+
+
+export async function purgeShared(root: string, directory: string, opts: ChangeOptions) {
+  if (!validSharedDirectory(directory)) throw Error('无效的共享目录名称');
+  const log = opts.log ?? output;
+  const run = async () => {
+    const data = await readManifest(root);
+    const manifest = JSON.stringify(data);
+    const matches = Object.entries(data.groups ?? {}).filter(([, group]) =>
+      validSharedDirectory(group.directory) && group.directory.toLowerCase() === directory.toLowerCase());
+    if (matches.length !== 1) throw Error('找不到唯一的共享目录记录');
+    const [key, group] = matches[0];
+    if (Object.values(data.entries).some(entries => Object.values(entries).some(entry =>
+      entry.sharedKey === key || entry.sharedDir?.toLowerCase() === directory.toLowerCase()))) {
+      throw Error('仍有登记引用，不能清理共享目录');
+    }
+    const store = path.join(root, 'skill-manager', 'store'), canonical = path.join(store, group.directory);
+    await assertNoLink(path.dirname(store));
+    await assertNoLink(store);
+    const stored = await snapshot(canonical);
+    if (stored === null || group.baseline === null || !same(stored, group.baseline)) {
+      throw Error('共享内容缺失、基线未知或有本地修改，拒绝清理');
+    }
+    const assertNoReferences = async () => {
+      const physical = await fs.realpath(canonical);
+      const agentNames = new Set([...agents, ...Object.keys(data.targets ?? {})]);
+      for (const agent of agentNames) {
+        let target: string;
+        try { target = await agentDirectory(root, agent, data); }
+        catch (error) { if (data.targets?.[agent]) throw error; continue; }
+        const dir = await statSafe(target);
+        if (!dir) continue;
+        for (const item of await fs.readdir(target, {withFileTypes:true})) {
+          if (!item.isSymbolicLink()) continue;
+          const link = path.join(target, item.name);
+          let resolved: string;
+          try { resolved = await fs.realpath(link); }
+          catch (error) { if (missing(error)) continue; throw error; }
+          const relative = path.relative(physical, resolved);
+          if (samePhysical(physical, resolved) || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))) {
+            throw Error('共享目录仍有引用: ' + link);
+          }
+        }
+      }
+    };
+    await assertNoReferences();
+    log('清理共享目录: ' + canonical);
+    log('备份目录: ' + path.join(root, 'skill-manager', 'backups'));
+    log('已检查已登记和已配置的 Agent 目录；其他目录中的外部引用需自行核对。');
+    opts.review?.({canonical, stored, manifest: data});
+    if (!opts.apply) return;
+    const backup = await backupState(root, data, [canonical], 'purge-' + group.directory);
+    log('备份: ' + backup);
+    await assertNoReferences();
+    if (JSON.stringify(await readManifest(root)) !== manifest || !same(await snapshot(canonical),stored)) {
+      throw Error('共享内容或登记在清理期间变化');
+    }
+    const held = path.join(store, '.sm-rm-' + uid());
+    await fs.rename(canonical,held);
+    try {
+      delete data.groups![key];
+      await saveManifest(root,data);
+    } catch (error) {
+      if (!await statSafe(canonical)) await fs.rename(held,canonical);
+      throw Error('清理失败，备份: ' + backup + '；' + errorMessage(error), {cause:error});
+    }
+    await discardHeld(held,'directory',stored,null,log);
+    log('共享目录已清理。');
   };
   return opts.apply ? withLock(root,run) : run();
 }
@@ -542,6 +653,7 @@ async function confirmation(prompt = '确认按以上差异更新？输入 yes �
   finally { rl.close(); }
 }
 export async function update(root: string, agent: string, name: string, opts: UpdateOptions = {}) {
+  const log = opts.log ?? output;
   if (nativeOwner(name)) throw Error(`该 skill 由 CLI 维护，禁止通用更新：${nativeOwner(name)}`);
   const action = async () => {
     const data = await readManifest(root), dest = await targetPath(root, agent, name), entry = getEntry(data, agent, name);
@@ -554,13 +666,14 @@ export async function update(root: string, agent: string, name: string, opts: Up
     await inStage(entry, name, async ({dir, commit}) => {
       const remote = await snapshot(dir);
       await verifyDeclaredCli(entry, [dir, ...(before ? [dest] : [])]);
-      output(`${agent}/${name}：`);
-      await reportDestinationPeers(root,data,agent,name);
-      await showDiff(dest, dir, before, remote, opts.details !== false);
+      log(`${agent}/${name}：`);
+      const peers = await reportDestinationPeers(root,data,agent,name,log);
+      await showDiff(dest, dir, before, remote, opts.details !== false, log);
       if (before !== null && (entry.baseline === null || !same(before, entry.baseline))) throw Error('基线未知或本地有修改，拒绝覆盖');
-      if (!opts.apply) { output('仅预览；使用 --apply 并确认后应用。'); return; }
-      if (same(before, remote)) { output('无需更新。'); return; }
-      if (!await (opts.confirm ?? confirmation)()) throw Error('已取消更新');
+      if (same(before, remote)) { log('无需更新。'); return; }
+      opts.review?.({dest, peers, before, remote, commit, entry, manifest: data});
+      if (!opts.apply) { log('仅预览；使用 --apply 并确认后应用。'); return; }
+      if (!opts.review && !await (opts.confirm ?? confirmation)()) throw Error('已取消更新');
       const parent = path.dirname(dest);
       await fs.mkdir(parent, {recursive:true});
       const next = path.join(parent, `.skillmgr-new-${uid()}`), old = path.join(parent, `.skillmgr-old-${uid()}`);
@@ -579,7 +692,7 @@ export async function update(root: string, agent: string, name: string, opts: Up
         throw err;
       } finally { await fs.rm(next, {recursive: true, force: true}); }
       if (moved) await fs.rm(old, {recursive: true});
-      output('更新完成。');
+      log('更新完成。');
     }, opts.fetch);
   };
   return opts.apply ? withLock(root, action) : action();
@@ -596,8 +709,9 @@ export async function effectiveOverlaps(root: string,data: Manifest): Promise<st
   return result;
 }
 export async function configureTarget(root: string, agent: string, options: TargetOptions, opts: ManagementOptions = {}) {
-  const record = await targetRecord(agent, options);
-  return withLock(root, async () => {
+  const log = opts.log ?? output;
+  const run = async () => {
+    const record = await targetRecord(agent, options);
     const data = await readManifest(root);
     const stateDir = await resolvedDirectory(path.join(root, 'skill-manager'));
     if (samePhysical(record.resolved,stateDir) || nestedPaths(record.resolved,stateDir)) throw Error('安装目录不能与管理器状态目录重叠');
@@ -609,14 +723,21 @@ export async function configureTarget(root: string, agent: string, options: Targ
     }
     const entries = Object.entries(data.entries[agent] ?? {});
     if (!entries.length) {
-      data.targets ??= {}; data.targets[agent] = record;
-      const overlaps = await effectiveOverlaps(root,data); await saveManifest(root, data);
-      output(`已配置 ${agent}: ${record.directory}`); output(`实际目录: ${record.resolved}`);
-      for (const [a,b,dir] of overlaps) output(`注意：${a} 和 ${b} 共用目录 ${dir}，不能在此目录保持独立版本。`);
+      if (same(data.targets?.[agent],record)) {log('目标目录未变化。');return;}
+      const nextData = {...data, targets:{...data.targets, [agent]:record}};
+      const overlaps = await effectiveOverlaps(root,nextData);
+      log(`将配置 ${agent}: ${record.directory}`); log(`实际目录: ${record.resolved}`);
+      for (const [a,b,dir] of overlaps) log(`注意：${a} 和 ${b} 共用目录 ${dir}，不能在此目录保持独立版本。`);
+      opts.review?.({record, overlaps, manifest: data});
+      if (opts.apply === false) return;
+      await verifyTarget(record);
+      if (!same(await readManifest(root),data)) throw Error('配置期间清单发生变化');
+      await (opts.save ?? saveManifest)(root,nextData);
+      log(`已配置 ${agent}: ${record.directory}`);
       return;
     }
     const oldDir = await agentDirectory(root,agent,data);
-    if (samePhysical(oldDir,record.resolved)) {output('目标目录未变化。'); return;}
+    if (samePhysical(oldDir,record.resolved)) {log('目标目录未变化。'); return;}
     const priorManifest=JSON.stringify(data);
     const newPeers:string[]=[];
     for (const other of new Set([...agents,...Object.keys(data.targets ?? {})])) {
@@ -624,10 +745,10 @@ export async function configureTarget(root: string, agent: string, options: Targ
       try {if (samePhysical(await agentDirectory(root,other,data),record.resolved)) newPeers.push(other);}
       catch(error) {if (data.targets?.[other]) throw error;}
     }
-    if (newPeers.length) output(`注意：新目标与 ${newPeers.join(', ')} 共用目录，技能可能同时可见。`);
+    if (newPeers.length) log(`注意：新目标与 ${newPeers.join(', ')} 共用目录，技能可能同时可见。`);
     const items: Array<{name:string;entry:SkillEntry;old:string;next:string;before:{kind:'missing'|'directory'|'link';content:Snapshot|null};shared:string|null;stored:Snapshot|null;peers:string[]}> = [];
-    output(`迁移预览: ${agent} ${oldDir} → ${record.resolved}`);
-    output(`备份目录: ${path.join(root, 'skill-manager', 'backups')}`);
+    log(`迁移预览: ${agent} ${oldDir} → ${record.resolved}`);
+    log(`备份目录: ${path.join(root, 'skill-manager', 'backups')}`);
     for (const [name,entry] of entries) {
       validateName(name);
       if (nativeOwner(name)) throw Error(`${name} 由其他 CLI 管理，拒绝迁移`);
@@ -648,17 +769,18 @@ export async function configureTarget(root: string, agent: string, options: Targ
       const storeConflict=shared && group ? (stored === null ? group.baseline !== null : group.baseline === null || !same(stored,group.baseline)) : false;
       const localConflict=before.kind === 'directory' && (entry.baseline === null || !same(before.content,entry.baseline));
       if (storeConflict || localConflict) {
-        await reportModified(entry,name,storeConflict ? shared! : old,storeConflict ? group!.baseline : entry.baseline,storeConflict ? stored : before.content,opts.fetch);
+        await reportModified(entry,name,storeConflict ? shared! : old,storeConflict ? group!.baseline : entry.baseline,storeConflict ? stored : before.content,opts.fetch,log);
         throw Error(`${name} 基线未知或本地有修改，拒绝迁移`);
       }
       const peers=await sameDestinationPeers(root,data,agent,name);
-      output(`  ${name}: ${old} → ${next}${before.kind === 'missing' ? '（未安装）' : ''}${peers.length ? `；旧路径由 ${peers.join(', ')} 共用，将保留` : ''}`);
+      log(`  ${name}: ${old} → ${next}${before.kind === 'missing' ? '（未安装）' : ''}${peers.length ? `；旧路径由 ${peers.join(', ')} 共用，将保留` : ''}`);
       items.push({name,entry,old,next,before,shared,stored,peers});
     }
-    if (!opts.apply) {output('仅预览；使用 --apply 并确认后迁移。');return;}
-    if (!await (opts.confirm ?? (()=>confirmation('确认备份并迁移该 Agent 的受管理 skill？输入 yes 继续: ')))()) throw Error('已取消迁移');
+    opts.review?.({oldDir, record, items, newPeers, manifest: data});
+    if (!opts.apply) {log('仅预览；使用 --apply 并确认后迁移。');return;}
+    if (!opts.review && !await (opts.confirm ?? (()=>confirmation('确认备份并迁移该 Agent 的受管理 skill？输入 yes 继续: ')))()) throw Error('已取消迁移');
     const backup=await backupState(root,data,items.flatMap(item=>[item.old,...(item.shared ? [item.shared] : [])]),`move-${agent}`);
-    output(`备份: ${backup}`);
+    log(`备份: ${backup}`);
     if (JSON.stringify(await readManifest(root)) !== priorManifest || !samePhysical(await verifyTarget(record),record.resolved) || !samePhysical(await agentDirectory(root,agent,data),oldDir)) throw Error('确认期间配置或目标变化，取消迁移');
     for (const item of items) {
       await protectExternal(root,data,agent,item.name);
@@ -695,9 +817,10 @@ export async function configureTarget(root: string, agent: string, options: Targ
       try {const current=JSON.stringify(await readManifest(root));if(current !== priorManifest) {if(current !== JSON.stringify(data) || failures.length) throw Error('清单已变化或文件恢复失败，请根据备份检查');await saveManifest(root,JSON.parse(priorManifest));}} catch(e) {failures.push(errorMessage(e));}
       throw Error(`迁移失败，备份: ${backup}；${errorMessage(error)}${failures.length ? `；恢复失败: ${failures.join('; ')}` : ''}`);
     }
-    for (const item of moved) await discardHeld(item.hold,item.kind,item.content,item.linkTarget);
-    output(`迁移完成: ${agent} → ${record.resolved}`);
-  });
+    for (const item of moved) await discardHeld(item.hold,item.kind,item.content,item.linkTarget,log);
+    log(`迁移完成: ${agent} → ${record.resolved}`);
+  };
+  return opts.apply === false ? run() : withLock(root,run);
 }
 export async function showTargets(root: string, log: Log = output) {
   const data = await readManifest(root);
@@ -723,21 +846,27 @@ export async function configuredRoot(env: NodeJS.ProcessEnv = process.env) {
   if (config.version !== 1 || typeof config.root !== 'string' || !path.isAbsolute(config.root)) throw Error('配置无效，请检查 ' + file);
   return config.root;
 }
-export async function init(rootArg: string | undefined, env: NodeJS.ProcessEnv = process.env) {
+export async function init(rootArg: string | undefined, env: NodeJS.ProcessEnv = process.env, opts: ChangeOptions = {}) {
+  const log = opts.log ?? output;
   if (!rootArg) throw Error('初始化需要 --root <LLMConfig 目录>');
   const root = path.resolve(rootArg);
   const rootStat = await statSafe(root);
   if (!rootStat?.isDirectory()) throw Error('目标目录不存在或不是目录');
-  const file = configFile(env);
+  const file = path.resolve(configFile(env));
+  const parent = await resolvedDirectory(path.dirname(file));
   const existing = await assertNoLink(file);
   if (existing) {
     const config = JSON.parse(await fs.readFile(file, 'utf8'));
-    if (config.version === 1 && config.root === root) { output('已配置目录: ' + root); return; }
+    if (config.version === 1 && config.root === root) { log('已配置目录: ' + root); return; }
     throw Error('配置已存在，请先检查 ' + file + '；不会自动覆盖');
   }
-  await fs.mkdir(path.dirname(file), {recursive: true});
-  await fs.writeFile(file, JSON.stringify({version:1,root}, null, 2) + '\n', {flag:'wx'});
-  output('已配置目录: ' + root);
+  log(`初始化配置: ${path.join(parent,path.basename(file))} → ${await fs.realpath(root)}`);
+  opts.review?.({file, parent, root, physicalRoot: await fs.realpath(root)});
+  if (opts.apply === false) return;
+  if (parent !== await resolvedDirectory(path.dirname(file))) throw Error('配置目录在初始化期间变化');
+  await fs.mkdir(parent, {recursive: true});
+  await fs.writeFile(path.join(parent,path.basename(file)), JSON.stringify({version:1,root}, null, 2) + '\n', {flag:'wx'});
+  log('已配置目录: ' + root);
 }
 export type InteractiveAction = 'list' | 'add' | 'check' | 'diff' | 'update' | 'targets' | 'remove';
 export interface InteractiveDeps { list: typeof list; register: typeof register; update: typeof update; readManifest: typeof readManifest; configureTarget: typeof configureTarget; showTargets: typeof showTargets; remove?: typeof remove }
@@ -836,61 +965,316 @@ export async function interactive(root: string, ask: Ask, initialAction: Interac
 async function openMenu(root: string, action?: InteractiveAction) {
   if (!process.stdin.isTTY) throw Error('交互菜单需要终端，请使用 --help 查看参数形式');
   const rl = createInterface({input:process.stdin, output:process.stdout});
-  try { await interactive(root, q => rl.question(q), action); } finally { rl.close(); }
+  const ask: Ask = q => rl.question(q);
+  const change = (args: string[]) => applyInteractive([...args,'--root',root],ask);
+  const deps: InteractiveDeps = {
+    list, readManifest, showTargets,
+    register: async (_root,agent,name,source,options = {}) => {
+      const args = ['add-source',name,source,'--agent',agent];
+      if (options.mode) args.push('--mode',options.mode);
+      if (options.ref) args.push('--ref',options.ref);
+      if (options.cli && options.cliVersion) args.push('--cli',options.cli,'--cli-version',options.cliVersion);
+      await change(args);
+    },
+    configureTarget: async (_root,agent,options) => {
+      const args = ['target',agent];
+      if (options.directory) args.push('--path',options.directory);
+      if (options.scope) args.push('--scope',options.scope);
+      if (options.project) args.push('--project',options.project);
+      await change(args);
+    },
+    update: async (_root,agent,name,opts) => {
+      if (opts?.apply) await change(['update',name,'--agent',agent]);
+      else await update(root,agent,name,opts);
+    },
+    remove: async (_root,agent,name) => change(['remove',name,'--agent',agent]),
+  };
+  try { await interactive(root,ask,action,deps); } finally { rl.close(); }
 }
 
+
+const cliOptions = {
+  root:{type:'string'}, agent:{type:'string'}, apply:{type:'boolean'}, ref:{type:'string'},
+  cli:{type:'string'}, 'cli-version':{type:'string'}, path:{type:'string'}, scope:{type:'string'},
+  project:{type:'string'}, mode:{type:'string'}, help:{type:'boolean'}, json:{type:'boolean'},
+  version:{type:'boolean',short:'v'},
+} as const;
+const parseCommand = (args: string[]) => parseArgs({args, allowPositionals:true, strict:true, options:cliOptions});
+type Arguments = ReturnType<typeof parseCommand>;
+const aliases: Record<string,string> = {ls:'list', add:'add-source', c:'check', up:'update', rm:'remove'};
+const cliAction = (action = '') => Object.hasOwn(aliases, action) ? aliases[action] : action;
+type ChangeRun = (options: ChangeOptions) => Promise<unknown>;
+const changeActions = new Set(['init','target','add-source','install','update','remove','purge']);
+type PlanStatus = 'preview' | 'no-change' | 'blocked';
+interface Approval {
+  digest: string;
+  expiresAt: number;
+}
+interface Preview {
+  schema: 1;
+  status: PlanStatus;
+  action: string;
+  lines: string[];
+  reason?: string;
+  details?: Record<string,unknown>;
+}
+const planLifetime = 15 * 60 * 1000;
+
+async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
+  const [raw, name, source] = positionals;
+  const action = cliAction(raw);
+  if (!changeActions.has(action) || values.apply || values.json || values.help || values.version) throw Error('预览需要明确的管理操作和参数');
+  if (action === 'init' && positionals.length === 1 && values.root) {
+    return opts => init(values.root,process.env,opts);
+  }
+  const root = values.root ? path.resolve(values.root) : await configuredRoot();
+  const bindRoot = (run: ChangeRun): ChangeRun => async opts => {
+    if (!opts.review) return run(opts);
+    if (!values.root && !samePhysical(await configuredRoot(),root)) throw Error('配置根路径变化，请重新预览');
+    const physicalRoot = await fs.realpath(root);
+    return run({...opts,review: state => opts.review!({...state,root,physicalRoot})});
+  };
+  if (action === 'target' && name && positionals.length === 2) {
+    return bindRoot(opts => configureTarget(root,name,{directory:values.path,scope:values.scope,project:values.project},opts));
+  }
+  if (action === 'add-source' && name && source && positionals.length === 3 && values.agent) {
+    const {agent, mode, ref, cli} = values;
+    if (mode !== undefined && mode !== 'shared' && mode !== 'copy') throw Error('模式必须为 shared 或 copy');
+    return bindRoot(opts => register(root,agent,validateName(name),source,{...opts,mode,ref,cli,cliVersion:values['cli-version']}));
+  }
+  if (action === 'purge' && name && positionals.length === 2) return bindRoot(opts => purgeShared(root,name,opts));
+  if (name && values.agent && positionals.length === 2) {
+    const agent = values.agent;
+    if (action === 'remove') return bindRoot(opts => remove(root,agent,name,opts));
+    if (action === 'update' || action === 'install') {
+      return bindRoot(opts => update(root,agent,validateName(name),{
+        ...opts,
+        review: opts.review && (state => {
+          if (action === 'install' && state.before !== null && (!isRecord(state.before) || state.before.kind !== 'missing')) {
+            throw Error('目标已存在，请使用 update 查看变更');
+          }
+          opts.review!(state);
+        }),
+      }));
+    }
+  }
+  throw Error('参数错误，使用 --help 查看用法');
+}
+
+function digestState(state: Record<string,unknown>) {
+  return sha(Buffer.from(JSON.stringify(state)));
+}
+
+async function preview(args: string[], run?: ChangeRun, details = true): Promise<{ result: Preview; approval?: Approval }> {
+  const command = parseCommand(args);
+  const lines: string[] = [];
+  const action = cliAction(command.positionals[0]);
+  let approval: Approval | undefined;
+  let summary: Record<string,unknown> | undefined;
+  try {
+    run ??= await mutation(command);
+    await run({
+      apply:false, details, log:line => lines.push(line),
+      review(state) {
+        if (typeof state.dest === 'string') lines.unshift('实际目标: ' + state.dest);
+        if (typeof state.physicalRoot === 'string') lines.unshift('配置根目录: ' + state.physicalRoot);
+        const entry = isRecord(state.entry) ? state.entry : undefined;
+        if (typeof entry?.source === 'string') lines.push('来源: ' + entry.source + (entry.ref ? ' @ ' + entry.ref : '') + ' (' + (entry.mode ?? 'copy') + ')');
+        if (isRecord(entry?.cli)) lines.push('关联 CLI: ' + entry.cli.name + ' ' + entry.cli.version);
+        const revision = state.commit ?? entry?.commit;
+        if (typeof revision === 'string') lines.push('上游提交: ' + revision);
+        approval = {digest:digestState(state),expiresAt:Date.now()+planLifetime};
+        summary = Object.fromEntries(Object.entries(state).filter(([key]) =>
+          ['root','physicalRoot','file','parent','dest','canonical','shared','peers','affected','registered','lastShared','record','oldDir','newPeers','commit'].includes(key)));
+      },
+    });
+  } catch (error) {
+    return {result:{schema:1,action,status:'blocked',lines:details ? lines : lines.filter(line=>!line.includes('\n')),reason:errorMessage(error)}};
+  }
+  const result: Preview = {schema:1,action,status:approval ? 'preview' : 'no-change',lines:details ? lines : lines.filter(line=>!line.includes('\n')),details:summary};
+  return {result,approval};
+}
+
+function printPreview(result: Preview, log: Log = output) {
+  for (const line of result.lines) log(cleanReviewLine(line));
+  if (result.reason) log(cleanReviewLine(result.reason));
+}
+
+function cleanReviewLine(line: string) {
+  return stripVTControlCharacters(line).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'?');
+}
+
+async function applyConfirmed(approval: Approval, run: ChangeRun, log: Log) {
+  let validated = false;
+  const notes: string[] = [];
+  try {
+    if (approval.expiresAt <= Date.now()) throw Error('变更计划已过期，请重新预览');
+    await run({
+      apply:true, log:line=>notes.push(line),
+      review(state) {
+        if (validated || approval.expiresAt <= Date.now() || approval.digest !== digestState(state)) {
+          throw Error('计划状态已变化，请重新预览');
+        }
+        validated = true;
+        notes.length = 0;
+      },
+    });
+    if (!validated) throw Error('该计划已应用或状态已变化，请重新预览');
+  } finally {
+    if (validated) for (const line of notes) log(cleanReviewLine(line));
+  }
+}
+
+async function applyFromTerminal(args: string[]) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw Error('需要真实交互式终端确认；非交互调用请使用 sm plan 预览');
+  const rl = createInterface({input:process.stdin,output:process.stdout});
+  try { await applyInteractive(args,q=>rl.question(q)); }
+  finally {rl.close();}
+}
+
+export async function applyInteractive(args: string[], ask: Ask, log: Log = output) {
+  const run = await mutation(parseCommand(args));
+  const {result:plan,approval} = await preview(args,run);
+  printPreview(plan,log);
+  if (plan.status === 'blocked') throw Error(plan.reason);
+  if (!approval) return;
+  if ((await ask('确认以上变更？输入 yes 继续: ')).trim().toLowerCase() !== 'yes') throw Error('已取消操作');
+  await applyConfirmed(approval,run,log);
+  if (plan.action === 'remove' && plan.details?.lastShared === true && typeof plan.details.shared === 'string') {
+    const root = plan.details.root;
+    if (typeof root !== 'string') throw Error('缺少共享目录所属配置根路径');
+    const cleanupArgs = ['purge',path.basename(plan.details.shared),'--root',root];
+    const cleanup = await mutation(parseCommand(cleanupArgs));
+    const {result:cleanupPlan,approval:cleanupApproval} = await preview(cleanupArgs,cleanup);
+    if (cleanupApproval) {
+      printPreview(cleanupPlan,log);
+      if ((await ask('共享内容默认保留。输入 yes 单独批准清理: ')).trim().toLowerCase() === 'yes') {
+        try { await applyConfirmed(cleanupApproval,cleanup,log); }
+        catch (error) {throw Error('引用已移除；共享清理失败：'+errorMessage(error),{cause:error});}
+      } else log('共享内容已保留。');
+    } else printPreview(cleanupPlan,log);
+  }
+}
+
+
+const usage = [
+  'sm --version',
+  'sm | sm list [--json] | sm check [NAME] [--agent AGENT] [--json] | sm diff NAME --agent AGENT',
+  'sm plan <操作及参数> [--json]',
+  'sm init --root PATH | sm target AGENT (--path PATH | --scope global|project [--project PATH]) --apply',
+  'sm add-source NAME SOURCE --agent AGENT [--ref REF --cli CLI --cli-version VERSION] [--mode shared|copy]',
+  'sm install NAME --agent AGENT --apply | sm update NAME --agent AGENT --apply',
+  'sm rm NAME --agent AGENT --apply | sm purge SHARED_DIRECTORY --apply',
+  'sm targets [--json] | sm find QUERY [--json] | sm detect [--json] | sm agents [--json]',
+].join('\n');
+
 export async function main(args: string[] = process.argv.slice(2)) {
-  const {values, positionals} = parseArgs({args, allowPositionals: true, strict: true, options: {root:{type:'string'}, agent:{type:'string'}, apply:{type:'boolean'}, ref:{type:'string'}, cli:{type:'string'}, 'cli-version':{type:'string'}, path:{type:'string'}, scope:{type:'string'}, project:{type:'string'}, mode:{type:'string'}, help:{type:'boolean'}}});
-  const [rawAction, name, source] = positionals;
-  const action = ({ls:'list', add:'add-source', c:'check', up:'update', rm:'remove'})[rawAction] ?? rawAction;
-  if (values.help) { output('用法: sm（交互菜单） | sm list | sm add | sm check | sm diff | sm up | sm targets | sm rm NAME --agent AGENT [--apply] | sm find QUERY | sm detect\n目录: sm target AGENT --path PATH [--apply] | sm target AGENT --scope global [--apply] | sm target AGENT --scope project --project PATH [--apply]\n高级参数: skillmgr init --root PATH | add-source NAME SOURCE --agent AGENT [--ref REF --cli NAME --cli-version VERSION] [--mode shared|copy] | check [NAME] [--agent AGENT] | diff NAME --agent AGENT | update NAME --agent AGENT [--apply]'); return; }
+  if (args[0] === 'plan') {
+    const exact = args.slice(1).filter(arg => arg !== '--json');
+    const {result} = await preview(exact);
+    if (args.includes('--json')) output(JSON.stringify(result));
+    else printPreview(result);
+    if (result.status === 'blocked') process.exitCode = 1;
+    return;
+  }
+  const {values,positionals} = parseCommand(args);
+  const [raw,name] = positionals;
+  const action = cliAction(raw);
+  if (values.help) { output(usage); return; }
+  if (values.version) {
+    const pkg = JSON.parse(await fs.readFile(new URL('../package.json',import.meta.url),'utf8'));
+    if (values.json) output(JSON.stringify({schema:1,version:pkg.version}));
+    else output(pkg.version);
+    return;
+  }
+  const emit = (data: unknown) => output(JSON.stringify({schema:1,action,data}));
   if (action === 'find' && name) {
     const result = await searchSkills(positionals.slice(1).join(' '));
-    for (const skill of result.skills) output(`${skill.name}  ${skill.source}${skill.installs === undefined ? '' : ` (${skill.installs})`}`);
+    if (values.json) {emit(result.skills);return;}
+    for (const skill of result.skills) output(skill.name + '  ' + skill.source + (skill.installs === undefined ? '' : ' ('+skill.installs+')'));
     if (!result.skills.length) output('没有找到匹配的 skill。');
     return;
   }
   if (action === 'detect' && positionals.length === 1) {
     const result = await detectAgents();
-    for (const agent of result.agents) output(`${agent.id}: ${agent.name}`);
+    if (values.json) {emit(result.agents);return;}
+    for (const agent of result.agents) output(agent.id + ': ' + agent.name);
     if (!result.agents.length) output('未检测到受支持的 Agent。');
     return;
   }
-  if (action === 'init' && positionals.length === 1) return init(values.root);
-  const root = values.root ? path.resolve(values.root) : await configuredRoot();
-  if (!action) return openMenu(root);
-  if (action === 'add-source' && !name) return openMenu(root, 'add');
-  if ((action === 'diff' || action === 'update' || action === 'remove') && !name) return openMenu(root, action);
-  if (action === 'agents' && positionals.length === 1) { for (const item of getSupportedAgents()) output(`${item.id}: ${item.name}`); return; }
-  if (action === 'targets' && positionals.length === 1) return showTargets(root);
-  if (action === 'target' && name && positionals.length === 2) return configureTarget(root, name, {directory: values.path, scope: values.scope, project: values.project}, {apply:values.apply});
-  if (action === 'list' && positionals.length === 1) return list(root, await readManifest(root));
-  if (action === 'add-source' && name && source && positionals.length === 3 && values.agent) {
-    const mode = values.mode;
-    if (mode !== undefined && mode !== 'shared' && mode !== 'copy') throw Error('模式必须为 shared 或 copy');
-    return register(root, values.agent, validateName(name), source, {ref: values.ref, cli: values.cli, cliVersion: values['cli-version'], mode});
-  }
-  if (action === 'check' && positionals.length <= 2) {
-    const data = await readManifest(root), errors = [];
-    let count = 0;
-    for (const [agent, items] of Object.entries(data.entries)) for (const skill of Object.keys(items)) {
-      if (values.agent && agent !== values.agent || name && skill !== name) continue;
-      count++;
-      try { await update(root, agent, validateName(skill), {details: false}); } catch (err) { errors.push(`${agent}/${skill}: ${errorMessage(err)}`); }
-    }
-    if (!count) throw Error('没有匹配的已登记 skill');
-    if (errors.length) throw Error(errors.join('\n'));
+  if (action === 'agents' && positionals.length === 1) {
+    const all = getSupportedAgents();
+    if (values.json) emit(all);
+    else for (const item of all) output(item.id + ': ' + item.name);
     return;
   }
-  if (action === 'remove' && name && values.agent && positionals.length === 2) return remove(root,values.agent,name,{apply:values.apply});
-  if (['diff','update'].includes(action) && name && values.agent && positionals.length === 2) return update(root, values.agent, validateName(name), {apply: action === 'update' && values.apply});
+  const exact = args.filter(arg => arg !== '--json' && arg !== '--apply');
+  if (action === 'diff' && name && positionals.length === 2) {
+    const request = ['update',name];
+    if (values.agent) request.push('--agent',values.agent);
+    if (values.root) request.push('--root',values.root);
+    const {result} = await preview(request);
+    if (values.json) output(JSON.stringify(result));
+    else printPreview(result);
+    if (result.status === 'blocked') process.exitCode = 1;
+    return;
+  }
+  if (changeActions.has(action) && (name || action === 'init')) {
+    if (values.json || (!values.apply && action !== 'init' && action !== 'add-source')) {
+      if (values.json && values.apply) throw Error('非交互 JSON 模式需要先生成预览');
+      const {result} = await preview(exact);
+      if (values.json) output(JSON.stringify(result));
+      else printPreview(result);
+      if (result.status === 'blocked') process.exitCode = 1;
+      return;
+    }
+    return applyFromTerminal(exact);
+  }
+  const root = values.root ? path.resolve(values.root) : await configuredRoot();
+  if (!action) return openMenu(root);
+  if (action === 'add-source' && !name) return openMenu(root,'add');
+  if ((action === 'diff' || action === 'update' || action === 'remove') && !name) return openMenu(root,action);
+  if (action === 'targets' && positionals.length === 1) {
+    if (values.json) {
+      const data = await readManifest(root);
+      emit({targets:data.targets ?? {}, overlaps:await effectiveOverlaps(root,data)});
+    } else await showTargets(root);
+    return;
+  }
+  if (action === 'list' && positionals.length === 1) {
+    const data = await readManifest(root);
+    if (!values.json) return list(root,data);
+    const rows: InventoryRow[] = [];
+    await list(root,data,()=>{},row=>rows.push(row));
+    emit(rows);
+    return;
+  }
+  if (action === 'check' && positionals.length <= 2) {
+    const data = await readManifest(root), results: Array<{agent:string;name:string;result:Preview}> = [];
+    for (const [agent,items] of Object.entries(data.entries)) for (const skill of Object.keys(items)) {
+      if (values.agent && agent !== values.agent || name && skill !== name) continue;
+      const request = ['update',skill,'--agent',agent,'--root',root];
+      const {result} = await preview(request,undefined,false);
+      results.push({agent,name:skill,result});
+    }
+    if (values.json) emit(results);
+    else for (const row of results) printPreview(row.result);
+    if (!results.length && !values.json) throw Error('没有匹配的已登记 skill');
+    if (results.some(row=>row.result.status === 'blocked')) process.exitCode = 1;
+    return;
+  }
   throw Error('参数错误，使用 --help 查看用法');
 }
+
 export async function isEntrypoint(argvPath: string | undefined, moduleUrl = import.meta.url) {
   if (!argvPath) return false;
   try { return (await fs.realpath(argvPath)) === (await fs.realpath(fileURLToPath(moduleUrl))); }
   catch { return false; }
 }
 if (await isEntrypoint(process.argv[1])) {
-  main().catch(error => { console.error(`错误: ${errorMessage(error)}`); process.exitCode = 1; });
+  main().catch(error => {
+    if (process.argv.slice(2).includes('--json')) output(JSON.stringify({schema:1,status:'blocked',reason:errorMessage(error)}));
+    else console.error(`错误: ${errorMessage(error)}`);
+    process.exitCode = 1;
+  });
 }
