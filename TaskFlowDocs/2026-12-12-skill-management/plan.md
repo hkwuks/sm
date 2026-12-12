@@ -1,0 +1,144 @@
+# Plan — 安全复用与 skill 管理
+> Task version: v1
+> Status: ready
+
+## Spec Pointers
+- `spec.md`
+
+## Reference Pointers
+- `README.md`、`README.zh-CN.md`、`CONTRIBUTING.md`、`CODE_STYLE.md`、`.github/pull_request_template.md`。
+- `src/skillmgr.mts`、`src/targets.mts`、`src/ownership.mts` 和 `skills@1.10.1` 的公开类型。
+
+## Related Tasks
+- TF-20261211-2d4571：已验收的 Agent 路径与共享能力，本任务不改写其历史记录。
+- TF-20261211-7c0232：已有 skills/tar 高危依赖事项；本任务核实依赖影响，未验证修复前保持独立未完成。
+- TF-20261211-637871：已验收的项目 skill；本次仅同步仓库中指导新命令的指令。
+
+## Skills / Tools Used
+- [PRD] Unaided — considered: requirements elicitation；用户确认删除、共享保留和迁移决策，复用已复现缺陷证据。
+- [Spec] Declared `agent-skills:api-and-interface-design` — 梳理 API 所有权、安全边界和可见错误语义。
+- [Plan] Declared `agent-skills:planning-and-task-breakdown` — 按依赖拆分复用验证、问题修复、删除、迁移和交付检查。
+- [Test] Unaided — considered: testing strategy；设计独立文件系统、状态一致性和失败注入验证。
+
+## Capability Contributions
+- [Spec] `agent-skills:api-and-interface-design` | spec.md#Interfaces, Data Flow, and Contracts | 定义预览、确认和所有权边界。
+- [Plan] `agent-skills:planning-and-task-breakdown` | plan.md#Step 4 — 安全删除 | 拆分独立可验收的删除和回滚步骤。
+
+## Preconditions
+- 用户已明确选择单 Agent 删除、最后共享引用另问、本地修改先停并展示、目标目录先预览备份再迁移。
+- 不改动真实 Agent 配置、真实 skill、已发布包和其他管理器锁；如发布需遵循既有仓库发布流程。
+
+## Plan Review
+- Verdict: sound
+- Coverage: AC1 Step 1；AC4 Steps 2、6；AC2 Step 4；AC3 Step 5；AC5 Steps 1–7；AC6 Steps 1、7。
+- Verifiability: 每步用独立目录与真实公开 API/CLI 或注入失败检查最终文件和清单；更新、删除、迁移拒绝分支检查无写入与恢复；发布包通过隔离安装。
+- Layer ownership: skills API 负责其公开能力；sm 对自定义状态和数据保护负责；测试不通过修改安全断言或外部锁来取得成功。
+
+## Approval
+- Status: requested
+- Approved by: pending
+- Approved at: pending
+- Approved version: pending
+- Approved scope: pending
+
+## Steps
+
+### Step 1 — 对比并安全复用公开 API
+- Goal: 用可复现证据确定并实际接入能保留 sm 语义的 skills API。
+- Dependencies: 当前计划批准。
+- Files: CLI、适配模块、测试。
+- Implementation checklist:
+  - [ ] 对比 listSkills、removeSkills、detectAgents、searchSkills 的目标路径、锁、错误和副作用。
+  - [ ] 实际接入适用能力，删除等价的重复代码；不适用的调用记录具体原因，不伪造复用率。
+- Acceptance: AC1、AC5。
+- Verification: 公共 API 隔离测试与现有回归测试。
+- Rollback: 回退 API 接入。
+- Status: pending
+
+### Step 2 — 预览与列表修复
+- Goal: 已登记未安装可见；共享内容本地修改仍可预览但不能覆盖。
+- Dependencies: Step 1 的数据边界。
+- Files: CLI 和测试。
+- Implementation checklist:
+  - [ ] 在共享模式先显示当前与上游差异和基线不一致信息，再拒绝不安全应用。
+  - [ ] 合并已登记状态与真实路径，显示缺失/待安装项。
+- Acceptance: AC4、AC5。
+- Verification: 隔离复现和安全拒绝后文件字节及 manifest 不变。
+- Rollback: 回退该步骤。
+- Status: pending
+
+### Step 3 — 事务与备份基础
+- Goal: 明确备份路径、状态快照、确认后再次验证和可恢复事务。
+- Dependencies: Step 1 的所有权分析。
+- Files: CLI、必要的事务模块和测试。
+- Implementation checklist:
+  - [ ] 实现按任务范围保存内容、链接信息和清单的备份；跨盘使用可验证复制，防冲突与路径越界。
+  - [ ] 验证中途错误、保存失败、用户取消和恢复材料保留。
+- Acceptance: AC2、AC3、AC5。
+- Verification: 在独立目录注入失败并核对文件树和 manifest。
+- Rollback: 回退事务代码，真实数据不受影响。
+- Status: pending
+
+### Step 4 — 安全删除
+- Goal: 提供单 Agent 删除与最后共享引用的单独确认。
+- Dependencies: Steps 1–3。
+- Files: CLI、类型、测试。
+- Implementation checklist:
+  - [ ] `rm` 先预览；apply 时重新验证、锁定并确认；识别同物理目录和其他登记引用。
+  - [ ] 本地修改或未知基线时展示差异后停止；最后引用是否删除共享内容单独确认。
+- Acceptance: AC2、AC5。
+- Verification: 独立副本、共享多引用/最后引用、同路径、修改、取消、外部所有权及注入失败集成测试。
+- Rollback: 利用 Step 3 的备份和事务恢复。
+- Status: pending
+
+### Step 5 — 已登记 Agent 目标迁移
+- Goal: 预览、备份并整体迁移该 Agent 的受管理 skill。
+- Dependencies: Steps 1–3。
+- Files: 目标管理、CLI 和测试。
+- Implementation checklist:
+  - [ ] 显示旧/新路径、每个受管理项、冲突、共享引用及备份位置；apply 前拒绝未知基线、已修改或冲突。
+  - [ ] 迁移完成后更新清单并核对；失败恢复，未登记文件和其他 Agent 保留。
+- Acceptance: AC3、AC5。
+- Verification: 多 skill、共享与独立、跨盘、同路径、冲突、junction 修改和失败恢复。
+- Rollback: 从已校验备份恢复文件、链接和清单。
+- Status: pending
+
+### Step 6 — 双语文档与项目 skill
+- Goal: 清楚说明命令、数据所有权、共享影响及中断恢复。
+- Dependencies: Steps 1–5 的实际行为。
+- Files: README.md、README.zh-CN.md、skills/sm/SKILL.md。
+- Implementation checklist:
+  - [ ] 更新删除、迁移、待安装状态和 `.sm-old-*`/`.sm-new-*` 恢复说明。
+  - [ ] 明确旧 npm 版本与新布局不兼容及当前可恢复的升级路径。
+- Acceptance: AC4、AC6。
+- Verification: 双语逐项核对 CLI help 和实际错误；验证 skill 格式。
+- Rollback: 回退文档。
+- Status: pending
+
+### Step 7 — 集成、打包与交付
+- Goal: 完整验证、代码审查并准备 PR 和版本交付。
+- Dependencies: Steps 1–6。
+- Files: 测试、包与任务记录。
+- Implementation checklist:
+  - [ ] 运行 typecheck、全量测试、npm pack、信息性 npm audit，并在隔离环境安装包运行实际流程。
+  - [ ] 审核现有 npm 版本限制与发布路径，检查未包含用户数据；按 PR 模板准备验证和局限。
+- Acceptance: AC5、AC6。
+- Verification: Windows 和 Linux CI、隔离包运行、git diff 检查、审计结果。
+- Rollback: 保留 main 和用户备份；不自行更新真实安装。
+- Status: pending
+
+## Checkpoints
+- Steps 1–2 完成后检查 API 语义和本地修改保护；Steps 3–5 完成后演练共享删除与迁移失败恢复；Step 7 进行包与 CI 验证。
+
+## Verification / Review
+- 上一轮隔离实验已复现 list、共享 diff、目标变更及旧 npm 版本不兼容；本轮仍需基于新实现验证。
+- 公开 API 对照实验：installSkills/listSkills/removeSkills 在 project/.agents/skills 内处理锁定 skill；另一个自定义目录中的同名文件不受影响，因此不能将 removeSkills 直接当作 sm 自定义路径删除实现。
+
+## Change Log
+- v1：用户确认删除及迁移策略，保留数据和其他 Agent 的独立性。
+
+## Follow-ups
+- 已有依赖漏洞事项 TF-20261211-7c0232 独立跟踪。
+
+## Version History
+- v1 — planning.
