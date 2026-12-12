@@ -134,7 +134,7 @@
 - 上一轮隔离实验已复现 list、共享 diff、目标变更及旧 npm 版本不兼容；本轮仍需基于新实现验证。
 - 公开 API 对照实验：installSkills/listSkills/removeSkills 在 project/.agents/skills 内处理锁定 skill；另一个自定义目录中的同名文件不受影响，因此不能将 removeSkills 直接当作 sm 自定义路径删除实现。
 
-- 依赖实验：在独立项目覆盖 tar 至 8.1.7 后审计为 0，真实 tar.gz 安装通过；但将带 overrides 的模拟包安装到另一项目时解析回 tar 7.5.24，故 root overrides 不能证明发布包安全；tar 8 存在上游公开的破坏性 API 变更，需验证消费者实际依赖树。
+- 依赖实验：在独立项目覆盖 tar 至 8.1.7 后审计为 0，真实 tar.gz 安装通过；但将带 overrides 的模拟包安装到另一项目时解析回 tar 7.5.24，故 root overrides 不能证明发布包安全；含 npm-shrinkwrap 的模拟包在消费者中同样解析回 tar 7.5.24。捆绑 tar 8 的实验审计为 0，但 npm ls 报依赖范围不匹配，不能当作完整修复。tar 8 存在上游公开的破坏性 API 变更，需验证消费者实际依赖树。
 
 ## Change Log
 - v1：用户确认删除及迁移策略，保留数据和其他 Agent 的独立性。
