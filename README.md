@@ -56,9 +56,9 @@ On Windows, use a path such as `D:\MySkills` for `--root`. If PowerShell blocks 
 Choose targets from the menu or configure them directly. The manifest and shared store live in `skill-manager/` under the state root. Shared content uses readable directories such as `store/sm`; another source or version with the same name gets a unique suffix such as `store/sm-2`. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap. Shared update reports cover registered references and may not include external links.
 
 ```sh
-sm target codex --path /absolute/path/to/codex/skills
-sm target claude --scope global
-sm target codex --scope project --project /absolute/path/to/project
+sm target codex --path /absolute/path/to/codex/skills --apply
+sm target claude --scope global --apply
+sm target codex --scope project --project /absolute/path/to/project --apply
 # Existing managed skills: preview first, then confirm a backed-up migration
 sm target codex --path /new/path/to/codex/skills
 sm target codex --path /new/path/to/codex/skills --apply
@@ -94,6 +94,17 @@ sm rm <skill> --agent codex --apply
 
 A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm. Removal is limited to the selected registered agent; if it shares the exact target directory with another configured agent, that path is retained. The last known shared reference has a separate prompt to remove the shared content, which defaults to retaining it. Modified or unverifiable content stops removal.
 
+## Agent and scripted use
+
+Run list, targets, find, detect, agents, check, and diff with `--json` to obtain machine-readable results. All writes can be previewed without a TTY. For example, an agent can run the first command to preview the update. Run the second in your own terminal to apply it:
+
+```sh
+sm plan update sm --agent claude --json
+sm update sm --agent claude --apply
+```
+
+The terminal command shows the current diff and waits for confirmation. If files, the source revision, ownership, or the target change while you review, run the command again for a fresh preview. The interactive menu uses the same workflow. To install a registered skill, use `sm install NAME --agent AGENT --apply`.
+
 ## Skills tied to a CLI
 
 Some skills must match a specific CLI version. Do not assume a version in `SKILL.md` proves that relationship.
@@ -122,7 +133,7 @@ The repository includes a standalone `skills/sm/SKILL.md` for agents that use th
 ```sh
 sm add-source sm hkwuks/sm --agent codex
 sm diff sm --agent codex
-sm update sm --agent codex --apply
+sm install sm --agent codex --apply
 ```
 
 Replace `codex` with your configured agent. The skill is maintained in this repository and is not included in the npm package.

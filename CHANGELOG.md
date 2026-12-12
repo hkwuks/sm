@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.3 — 2026-12-12
+
+- Preview skill installations, updates, removals, target migrations, and other management operations with `sm plan … --json`.
+- Apply changes directly from your terminal, for example with `sm update NAME --agent AGENT --apply`. sm shows the current diff and checks the state again after confirmation.
+- Use the same confirmation flow from the interactive menu. Cleaning up the last shared copy requires a separate confirmation.
+- Update the English and Chinese READMEs and the project skill with the CLI workflow.
+
 ## 0.0.2 — 2026-12-12
 
 - Add `sm rm` with a preview, backups, and separate confirmation before removing the last known shared copy.

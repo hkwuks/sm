@@ -1,3 +1,8 @@
+import { applyInteractive, remove as removeSkill } from './skillmgr.mjs';
+import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { Ask } from './types.mjs';
 import { test, type TestContext } from 'node:test';
 import type { InteractiveDeps } from './skillmgr.mjs';
 import assert from 'node:assert/strict';
@@ -494,4 +499,86 @@ test('migration restores persisted manifest when save succeeds and then reports 
   assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),before);
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
   await assert.rejects(fs.lstat(path.join(target,'demo')),{code:'ENOENT'});
+});
+
+test('non-interactive CLI plans every management action without granting writes', async t => {
+  const {root,source,dest,fetch} = await fixture(t);
+  const exec = promisify(execFile);
+  const bin = fileURLToPath(new URL('./skillmgr.mjs',import.meta.url));
+  const configHome = path.join(root,'user-config');
+  const env = {...process.env,SKILLMGR_CONFIG_HOME:configHome};
+  const call = (args: string[]) => exec(process.execPath,[bin,...args],{env});
+  const plan = async (args: string[]) => JSON.parse((await call(['plan',...args,'--root',root,'--json'])).stdout);
+  const file = path.join(configHome,'skillmgr','config.json');
+  assert.equal((await plan(['init'])).status,'preview');
+  const targetPreview = await plan(['target','edge','--path',path.join(root,'edge')]);
+  assert.equal(targetPreview.status,'preview');
+  assert.ok(targetPreview.lines.some((line: string) => line.startsWith('将配置 edge:')));
+  assert.ok(!targetPreview.lines.some((line: string) => line.startsWith('已配置 edge:')));
+  assert.equal((await plan(['add-source','demo',source,'--agent','codex'])).status,'preview');
+  await assert.rejects(fs.stat(file),{code:'ENOENT'});
+  assert.deepEqual((await readManifest(root)).entries,{});
+  await assert.rejects(call(['init','--root',root]),/真实交互式终端/);
+  await assert.rejects(call(['target','edge','--path',path.join(root,'edge'),'--root',root,'--apply']),/真实交互式终端/);
+  await assert.rejects(call(['add-source','demo',source,'--agent','codex','--root',root]),/真实交互式终端/);
+  await register(root,'codex','demo',source,{mode:'shared'},fetch);
+  const entry = (await readManifest(root)).entries.codex.demo;
+  const snapshots = JSON.stringify(await readManifest(root));
+  assert.equal((await plan(['install','demo','--agent','codex'])).status,'preview');
+  assert.equal((await plan(['update','demo','--agent','codex'])).status,'preview');
+  assert.equal((await plan(['target','codex','--path',path.join(root,'next')])).status,'preview');
+  assert.equal((await plan(['rm','demo','--agent','codex'])).status,'preview');
+  assert.equal(JSON.stringify(await readManifest(root)),snapshots);
+  await assert.rejects(fs.stat(dest('codex')),{code:'ENOENT'});
+  await assert.rejects(call(['install','demo','--agent','codex','--root',root,'--apply']),/真实交互式终端/);
+  await assert.rejects(call(['update','demo','--agent','codex','--root',root,'--apply']),/真实交互式终端/);
+  await update(root,'codex','demo',{apply:true,fetch,confirm:async()=>true});
+  await removeSkill(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>false});
+  assert.equal((await plan(['purge',entry.sharedDir!])).status,'preview');
+  await assert.rejects(call(['purge',entry.sharedDir!,'--root',root,'--apply']),/真实交互式终端/);
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','store',entry.sharedDir!,'SKILL.md'),'utf8'),await fs.readFile(path.join(source,'SKILL.md'),'utf8'));
+});
+
+test('interactive plan applies the reviewed bytes and releases the lock while asking', async t => {
+  const {root,source,dest} = await fixture(t);
+  const on = (args: string[], ask: Ask) => applyInteractive([...args,'--root',root],ask,()=>{});
+  const approval = async () => 'yes';
+  const add = ['add-source','demo',source,'--agent','codex','--mode','copy'];
+  await assert.rejects(on(add,async()=> 'no'),/已取消/);
+  assert.deepEqual((await readManifest(root)).entries,{});
+  await on(add,approval);
+  await assert.rejects(on(['install','demo','--agent','codex'],async()=>{
+    await withLock(root,async()=>{});
+    await fs.appendFile(path.join(source,'SKILL.md'),'\nupstream changed');
+    return 'yes';
+  }),/计划状态已变化/);
+  await assert.rejects(fs.stat(dest('codex')),{code:'ENOENT'});
+  await on(['install','demo','--agent','codex'],approval);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/upstream changed/);
+  const next=path.join(root,'next');
+  await on(['target','codex','--path',next],approval);
+  await assert.rejects(fs.stat(dest('codex')),{code:'ENOENT'});
+  assert.match(await fs.readFile(path.join(next,'demo','SKILL.md'),'utf8'),/upstream changed/);
+  await on(['rm','demo','--agent','codex'],approval);
+  await assert.rejects(fs.stat(path.join(next,'demo')),{code:'ENOENT'});
+});
+
+test('last shared removal and cleanup are separately approved and revalidated', async t => {
+  const {root,source} = await fixture(t);
+  const run = (args: string[], ask: Ask) => applyInteractive([...args,'--root',root],ask,()=>{});
+  await run(['add-source','demo',source,'--agent','codex'],async()=> 'yes');
+  await run(['install','demo','--agent','codex'],async()=> 'yes');
+  const store=path.join(root,'skill-manager','store','demo');
+  const decisions=['yes','no'];
+  await run(['rm','demo','--agent','codex'],async()=> decisions.shift()!);
+  assert.equal(decisions.length,0);
+  assert.equal((await readManifest(root)).entries.codex.demo,undefined);
+  assert.ok(await fs.stat(store));
+  await assert.rejects(run(['purge','demo'],async()=>{
+    await run(['add-source','demo',source,'--agent','claude'],async()=> 'yes');
+    return 'yes';
+  }),/仍有登记引用|计划状态已变化/);
+  assert.ok(await fs.stat(store));
+  await run(['rm','demo','--agent','claude'],async()=> 'yes');
+  await assert.rejects(fs.stat(store),{code:'ENOENT'});
 });

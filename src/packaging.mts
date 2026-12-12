@@ -1,6 +1,7 @@
+import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,7 +72,11 @@ async function verifyPackage(archive?: string) {
         ? ['install', packed, '--ignore-scripts', '--no-audit', '--no-fund']
         : ['exec', '--yes', '--package=pnpm@12.16.1', '--', 'pnpm', 'add', packed, '--ignore-scripts', '--store-dir', path.join(scratch, 'pnpm-store')];
       await npm(args, directory);
-      const cli = path.join(directory, 'node_modules', '@hkwuks', 'sm', 'dist', 'skillmgr.mjs');
+      const installed = path.join(directory, 'node_modules', '@hkwuks', 'sm');
+      const cli = path.join(installed, 'dist', 'skillmgr.mjs');
+      const installedManifest = JSON.parse(await readFile(path.join(installed, 'package.json'), 'utf8'));
+      assert.equal(Object.hasOwn(installedManifest.dependencies, '@modelcontextprotocol/server'), false);
+      await assert.rejects(access(path.join(installed, 'dist', 'host.mjs')), { code: 'ENOENT' });
       const { skillsFile, tarFile } = installedPackages(cli);
       assertInside(directory, await realpath(skillsFile));
       assertInside(directory, await realpath(tarFile));
@@ -80,7 +85,21 @@ async function verifyPackage(archive?: string) {
       if (tar.version !== expectedTar || skills.dependencies.tar !== expectedTar) {
         throw new Error(manager + ' installed tar ' + tar.version + ' (skills declares ' + skills.dependencies.tar + '), expected ' + expectedTar);
       }
-      await exec(process.execPath, [cli, '--help'], { cwd: directory, env });
+      const help = await exec(process.execPath, [cli, '--help'], { cwd: directory, env });
+      assert.doesNotMatch(help.stdout, /\bsm apply\b/);
+      const version = await exec(process.execPath, [cli, '--version'], { cwd: directory, env });
+      if (version.stdout.trim() !== manifest.version) throw Error('Packaged CLI did not report its version.');
+      const configHome = path.join(directory, 'config');
+      const runCli = (args: string[]) => exec(process.execPath, [cli, ...args], {
+        cwd: directory,
+        env: { ...env, SKILLMGR_CONFIG_HOME: configHome },
+      });
+      const preview = await runCli(['plan', 'init', '--root', directory, '--json']);
+      const result = JSON.parse(preview.stdout);
+      assert.equal(result.status, 'preview');
+      assert.equal(Object.hasOwn(result, 'receipt'), false);
+      await assert.rejects(runCli(['init', '--root', directory, '--apply']), /真实交互式终端/);
+      await assert.rejects(access(configHome), { code: 'ENOENT' });
       console.log(manager + ': packaged CLI uses tar ' + tar.version);
     }
   } finally {

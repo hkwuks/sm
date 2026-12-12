@@ -30,7 +30,13 @@ export interface Manifest {
   targets?: Record<string, TargetRecord>;
   groups?: Record<string, SharedGroup>;
 }
-export interface RegisterOptions {
+export interface ChangeOptions {
+  review?: (state: Record<string, unknown>) => void;
+  apply?: boolean;
+  details?: boolean;
+  log?: Log;
+}
+export interface RegisterOptions extends ChangeOptions {
   ref?: string;
   cli?: string;
   cliVersion?: string;
@@ -40,9 +46,7 @@ export interface RegisterOptions {
 export type VersionReader = (cli: string) => Promise<string>;
 export interface StageResult { dir: string; commit: string | null }
 export type FetchSkill = (entry: SkillEntry, name: string, stage: string) => Promise<StageResult>;
-export interface UpdateOptions {
-  apply?: boolean;
-  details?: boolean;
+export interface UpdateOptions extends ChangeOptions {
   getVersion?: VersionReader;
   confirm?: () => Promise<boolean>;
   save?: (root: string, data: Manifest) => Promise<void>;

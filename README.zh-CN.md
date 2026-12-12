@@ -56,9 +56,9 @@ sm
 通过菜单或命令配置目标。清单和共享内容位于状态根目录下的 `skill-manager/`。共享内容使用 `store/sm` 这样的可读目录；同名但来源或版本不同的 skill 会使用 `store/sm-2` 这样的后缀。不同 Agent 可以使用不同目录；共享链接或独立副本按登记的 skill 选择。如果多个 Agent 指向相同物理目录，sm 会提示重合。共享更新显示的是已登记引用，可能不包含外部链接。
 
 ```powershell
-sm target codex --path 'D:\MySkills\codex\skills'
-sm target claude --scope global
-sm target codex --scope project --project 'D:\MyProject'
+sm target codex --path 'D:\MySkills\codex\skills' --apply
+sm target claude --scope global --apply
+sm target codex --scope project --project 'D:\MyProject' --apply
 # 已有受管理 skill 时，先预览，再确认备份并迁移
 sm target codex --path 'D:\NewSkills\codex\skills'
 sm target codex --path 'D:\NewSkills\codex\skills' --apply
@@ -94,6 +94,17 @@ sm rm <skill名> --agent codex --apply
 
 只有现有内容的完整文件树与来源一致时，登记才会记录基线。共享更新会影响指向该共享内容的所有链接；受影响列表只包括 sm 已登记的引用。sm 不会修改或同步 Vercel 锁文件。删除仅针对指定的已登记 Agent；若其他已配置 Agent 使用同一物理目标，则保留目标路径。最后一个已知共享引用会单独询问是否删除共享内容，默认保留。内容已修改或无法验证时停止删除。
 
+## Agent 和脚本用法
+
+`list`、`targets`、`find`、`detect`、`agents`、`check` 和 `diff` 支持 `--json`。所有写入都能在无交互终端的环境中预览。例如，Agent 可以用第一条命令预览更新。你在自己的终端运行第二条确认：
+
+```powershell
+sm plan update sm --agent claude --json
+sm update sm --agent claude --apply
+```
+
+终端会显示当前差异并等待确认。核对期间，如果文件、上游版本、所有权或安装目录发生变化，重新运行命令即可查看新的差异。交互菜单使用同一套流程。已登记但尚未安装的 skill，可用 `sm install NAME --agent AGENT --apply` 安装。
+
 ## 关联 CLI 的技能
 
 部分 skill 必须与特定 CLI 版本匹配；不能假设 `SKILL.md` 中的版本号就证明两者对应。
@@ -122,7 +133,7 @@ sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写�
 ```sh
 sm add-source sm hkwuks/sm --agent codex
 sm diff sm --agent codex
-sm update sm --agent codex --apply
+sm install sm --agent codex --apply
 ```
 
 将 `codex` 替换为已配置的目标 Agent。该 skill 在仓库中维护，不包含在 npm 包中。
