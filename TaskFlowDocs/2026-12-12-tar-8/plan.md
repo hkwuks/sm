@@ -37,11 +37,41 @@ No spec required — one dependency and its packaging and verification path.
 - Approved scope: PRD / Plan
 
 ## Steps
-1done
+### Step 1 — 锁定及打包
+- Goal: 固定 tar 8.1.7 并使用原 skills 运行代码。
+- Dependencies: 上游修复证据与用户选择。
+- Files: package.json、package-lock.json、打包脚本。
+- Implementation checklist:
+  - [x] 定向升级 tar，保留无关依赖。
+  - [x] 标准 npm pack 携带修正声明与固定 tar。
+- Acceptance: AC1、AC2。
+- Verification: 干净 npm ci、测试、真实包内容检查。
+- Rollback: 回退单独修复，或用官方新版替换。
+- Status: done
 
-1in_progress
+### Step 2 — 验证消费者
+- Goal: npm/pnpm 安装后直接核对实际加载的 tar 并启动 CLI。
+- Dependencies: Step 1。
+- Files: 消费者验证脚本、CI。
+- Implementation checklist:
+  - [x] 验证新包的 npm、pnpm 安装；确认旧包被拒绝。
+  - [ ] 在 Windows、Linux CI 验证归档。
+- Acceptance: AC2、AC3。
+- Verification: 安装实际归档而非引用仓库 node_modules。
+- Rollback: 回退版本门槛和对应脚本。
+- Status: in_progress
 
-1in_progress
+### Step 3 — Release 和交付
+- Goal: 发布工作流发布经过验证的同一归档；在独立 PR 审查。
+- Dependencies: Steps 1–2。
+- Files: 发布工作流、RELEASE.md、任务记录。
+- Implementation checklist:
+  - [x] 发布入口先打包并验证，然后使用同一归档。
+  - [ ] 记录依赖恢复条件与测试结果。
+- Acceptance: AC3。
+- Verification: 核对工作流并通过 CI，不执行 npm 发布。
+- Rollback: 回退本 PR。
+- Status: in_progress
 
 ## Checkpoints
 - 锁与标准 pack → 消费者解析 → 发布入口与 CI。
