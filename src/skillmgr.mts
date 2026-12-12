@@ -454,6 +454,16 @@ async function backupState(root: string, data: Manifest, paths: string[], label:
   } catch (error) { throw Error(`备份未完成，保留检查材料 ${backup}: ${errorMessage(error)}`); }
 }
 
+async function discardHeld(held: string, kind: 'link'|'directory', content: Snapshot | null, linkTarget: string | null) {
+  try {
+    const info=await statSafe(held);
+    if (!info) return;
+    const matches=kind === 'link' ? info.isSymbolicLink() && await fs.readlink(held) === linkTarget : !info.isSymbolicLink() && same(await snapshot(held),content);
+    if (!matches) {output(`待清理对象已变化，保留供检查: ${held}`);return;}
+    await fs.rm(held,{recursive:true,force:true});
+  } catch(error) {output(`清理未完成，保留 ${held}: ${errorMessage(error)}`);}
+}
+
 async function reportModified(entry: SkillEntry, name: string, dir: string, baseline: Snapshot | null, actual: Snapshot | null, fetch?: FetchSkill) {
   if (baseline === null) output('基线未知，不能确定已修改文件。');
   else output(`相对登记基线的变化: ${changeList(baseline,actual).map(x=>x.name).join(', ') || '内容缺失'}`);
@@ -468,9 +478,11 @@ export async function remove(root: string, agent: string, name: string, opts: Ma
   const run = async () => {
     const data = await readManifest(root), entry = getEntry(data,agent,name);
     if (!entry) throw Error('请先为该 Agent 登记来源');
+    const priorManifest=JSON.stringify(data);
     if (nativeOwner(name)) throw Error('该 skill 由其他 CLI 管理，拒绝删除');
     await protectExternal(root,data,agent,name);
     const dest = await targetPath(root,agent,name), before = await inspectTarget(root,name,entry,dest);
+    const oldLink = before.kind === 'link' ? await fs.readlink(dest) : null;
     const shared = entry.mode === 'shared' ? await sharedLocation(root,name,entry) : null;
     const group = entry.sharedKey ? data.groups?.[entry.sharedKey] : undefined;
     if (shared && (!group || group.directory !== entry.sharedDir)) throw Error('共享目录记录不一致，拒绝操作');
@@ -487,6 +499,7 @@ export async function remove(root: string, agent: string, name: string, opts: Ma
     const keepTarget = peers.length > 0;
     const lastShared = Boolean(shared && stored !== null && registered.length === 0 && !keepTarget);
     output(`删除预览: ${agent}/${name}，目标 ${dest}`);
+    output(`备份目录: ${path.join(root, 'skill-manager', 'backups')}`);
     if (peers.length) output(`共用同一目标的 Agent: ${peers.join(', ')}；将保留目标文件。`);
     if (registered.length) output(`共享引用保留: ${registered.join(', ')}`);
     if (lastShared) output(`这是最后一个已登记共享引用；共享内容 ${shared} 是否删除将另行确认，外部引用无法完全枚举。`);
@@ -496,6 +509,7 @@ export async function remove(root: string, agent: string, name: string, opts: Ma
     const backup = await backupState(root,data,[dest,...(shared ? [shared] : [])],`remove-${name}`);
     output(`备份: ${backup}`);
     await protectExternal(root,data,agent,name);
+    if (JSON.stringify(await readManifest(root)) !== JSON.stringify(data) || !samePhysical(await targetPath(root,agent,name),dest)) throw Error('确认期间配置或目标变化，取消删除');
     const after = await inspectTarget(root,name,entry,dest);
     if (after.kind !== before.kind || !same(after.content,before.content) || (shared && !same(await snapshot(shared),stored)) || !same(await sameDestinationPeers(root,data,agent,name),peers)) throw Error('确认期间内容或引用变化，取消删除');
     const hold = path.join(path.dirname(dest),`.sm-rm-${uid()}`), storeHold = shared ? path.join(path.dirname(shared),`.sm-rm-${uid()}`) : null;
@@ -503,17 +517,20 @@ export async function remove(root: string, agent: string, name: string, opts: Ma
     try {
       if (!keepTarget && before.kind !== 'missing') {await fs.rename(dest,hold); targetMoved=true;}
       if (deleteShared && shared && storeHold) {await fs.rename(shared,storeHold);storeMoved=true;}
+      if (JSON.stringify(await readManifest(root)) !== priorManifest) throw Error('操作期间清单发生变化');
       delete data.entries[agent][name];
       if (deleteShared && entry.sharedKey && data.groups) delete data.groups[entry.sharedKey];
       await (opts.save ?? saveManifest)(root,data);
     } catch (error) {
-      if (storeMoved && storeHold && shared) await fs.rename(storeHold,shared);
-      if (targetMoved) await fs.rename(hold,dest);
-      throw Error(`删除失败，已尝试恢复；备份: ${backup}；${errorMessage(error)}`);
+      const failures:string[]=[];
+      if (storeMoved && storeHold && shared) try {if(await statSafe(shared)) throw Error(`恢复目标已存在: ${shared}`);await fs.rename(storeHold,shared);} catch(e) {failures.push(errorMessage(e));}
+      if (targetMoved) try {if(await statSafe(dest)) throw Error(`恢复目标已存在: ${dest}`);await fs.rename(hold,dest);} catch(e) {failures.push(errorMessage(e));}
+      try {const current=JSON.stringify(await readManifest(root));if(current !== priorManifest) {if(current !== JSON.stringify(data) || failures.length) throw Error('清单已变化或文件恢复失败，请根据备份检查');await saveManifest(root,JSON.parse(priorManifest));}} catch(e) {failures.push(errorMessage(e));}
+      throw Error(`删除失败，已尝试恢复；备份: ${backup}；${errorMessage(error)}${failures.length ? `；恢复失败: ${failures.join('; ')}` : ''}`);
     }
-    if (targetMoved) await fs.rm(hold,{recursive:true,force:true});
-    if (storeMoved && storeHold) await fs.rm(storeHold,{recursive:true,force:true});
-    output(deleteShared ? '删除完成；共享内容已删除。' : '删除完成；其他引用和共享内容已保留。');
+    if (targetMoved) await discardHeld(hold,before.kind === 'link' ? 'link' : 'directory',before.content,oldLink);
+    if (storeMoved && storeHold) await discardHeld(storeHold,'directory',stored,null);
+    output(deleteShared ? '删除完成；共享内容已删除。' : shared ? '删除完成；其他引用和共享内容已保留。' : '删除完成。');
   };
   return opts.apply ? withLock(root,run) : run();
 }
@@ -601,14 +618,26 @@ export async function configureTarget(root: string, agent: string, options: Targ
     const oldDir = await agentDirectory(root,agent,data);
     if (samePhysical(oldDir,record.resolved)) {output('目标目录未变化。'); return;}
     const priorManifest=JSON.stringify(data);
+    const newPeers:string[]=[];
+    for (const other of new Set([...agents,...Object.keys(data.targets ?? {})])) {
+      if (other === agent) continue;
+      try {if (samePhysical(await agentDirectory(root,other,data),record.resolved)) newPeers.push(other);}
+      catch(error) {if (data.targets?.[other]) throw error;}
+    }
+    if (newPeers.length) output(`注意：新目标与 ${newPeers.join(', ')} 共用目录，技能可能同时可见。`);
     const items: Array<{name:string;entry:SkillEntry;old:string;next:string;before:{kind:'missing'|'directory'|'link';content:Snapshot|null};shared:string|null;stored:Snapshot|null;peers:string[]}> = [];
     output(`迁移预览: ${agent} ${oldDir} → ${record.resolved}`);
+    output(`备份目录: ${path.join(root, 'skill-manager', 'backups')}`);
     for (const [name,entry] of entries) {
       validateName(name);
       if (nativeOwner(name)) throw Error(`${name} 由其他 CLI 管理，拒绝迁移`);
       await protectExternal(root,data,agent,name);
       for (const dir of new Set([record.directory,record.resolved])) await assertNotExternallyManaged(dir,name);
       const old=path.join(oldDir,name),next=path.join(record.resolved,name);
+      for (const other of newPeers) {
+        const peer=getEntry(data,other,name);
+        if (peer && (entry.mode !== 'shared' || peer.mode !== 'shared' || peer.sharedKey !== entry.sharedKey)) throw Error(`新目标与 ${other} 的 ${name} 登记冲突，不能保持独立版本`);
+      }
       const before=await inspectTarget(root,name,entry,old);
       if (await statSafe(next)) throw Error(`新目标已存在，拒绝覆盖: ${next}`);
       const shared=entry.mode === 'shared' ? await sharedLocation(root,name,entry) : null;
@@ -637,7 +666,7 @@ export async function configureTarget(root: string, agent: string, options: Targ
       const now=await inspectTarget(root,item.name,item.entry,item.old);
       if (now.kind !== item.before.kind || !same(now.content,item.before.content) || (item.shared && !same(await snapshot(item.shared),item.stored)) || !same(await sameDestinationPeers(root,data,agent,item.name),item.peers) || await statSafe(item.next)) throw Error(`${item.name} 在确认期间发生变化，取消迁移`);
     }
-    const created:Array<{path:string;kind:'link'|'directory';shared:string|null;content:Snapshot|null}>=[], moved:Array<{old:string;hold:string}>=[];
+    const created:Array<{path:string;kind:'link'|'directory';shared:string|null;content:Snapshot|null}>=[], moved:Array<{old:string;hold:string;kind:'link'|'directory';content:Snapshot|null;linkTarget:string|null}>=[];
     try {
       await fs.mkdir(record.resolved,{recursive:true});
       for (const item of items) {
@@ -648,13 +677,14 @@ export async function configureTarget(root: string, agent: string, options: Targ
       for (const item of items) {
         const now=await inspectTarget(root,item.name,item.entry,item.old);
         if (now.kind !== item.before.kind || !same(now.content,item.before.content) || (item.shared && !same(await snapshot(item.shared),item.stored))) throw Error(`${item.name} 在迁移期间发生变化`);
-        if (item.before.kind !== 'missing' && !item.peers.length) {const hold=path.join(path.dirname(item.old),`.sm-move-${uid()}`);await fs.rename(item.old,hold);moved.push({old:item.old,hold});}
+        if (item.before.kind !== 'missing' && !item.peers.length) {const hold=path.join(path.dirname(item.old),`.sm-move-${uid()}`), linkTarget=item.before.kind === 'link' ? await fs.readlink(item.old) : null;await fs.rename(item.old,hold);moved.push({old:item.old,hold,kind:item.before.kind,content:item.before.content,linkTarget});}
       }
+      if (JSON.stringify(await readManifest(root)) !== priorManifest) throw Error('操作期间清单发生变化');
       data.targets ??= {}; data.targets[agent]=record;
       await (opts.save ?? saveManifest)(root,data);
     } catch(error) {
       const failures:string[]=[];
-      for (const item of moved.reverse()) try {await fs.rename(item.hold,item.old);} catch(e) {failures.push(errorMessage(e));}
+      for (const item of moved.reverse()) try {if(await statSafe(item.old)) throw Error(`恢复目标已存在: ${item.old}`);await fs.rename(item.hold,item.old);} catch(e) {failures.push(errorMessage(e));}
       for (const item of created.reverse()) try {
         const info=await statSafe(item.path);
         if (!info) continue;
@@ -662,9 +692,10 @@ export async function configureTarget(root: string, agent: string, options: Targ
         if (!matches) {failures.push(`新目标已变化，保留供检查: ${item.path}`);continue;}
         await fs.rm(item.path,{recursive:true,force:true});
       } catch(e) {failures.push(`${item.path}: ${errorMessage(e)}`);}
+      try {const current=JSON.stringify(await readManifest(root));if(current !== priorManifest) {if(current !== JSON.stringify(data) || failures.length) throw Error('清单已变化或文件恢复失败，请根据备份检查');await saveManifest(root,JSON.parse(priorManifest));}} catch(e) {failures.push(errorMessage(e));}
       throw Error(`迁移失败，备份: ${backup}；${errorMessage(error)}${failures.length ? `；恢复失败: ${failures.join('; ')}` : ''}`);
     }
-    for (const item of moved) try {await fs.rm(item.hold,{recursive:true,force:true});} catch(error) {output(`清理未完成，保留 ${item.hold}: ${errorMessage(error)}`);}
+    for (const item of moved) await discardHeld(item.hold,item.kind,item.content,item.linkTarget);
     output(`迁移完成: ${agent} → ${record.resolved}`);
   });
 }

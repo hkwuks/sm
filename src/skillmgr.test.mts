@@ -445,3 +445,53 @@ test('migration rollback preserves a destination modified during failure', async
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
   assert.equal(await fs.readFile(path.join(target,'demo','external.txt'),'utf8'),'other process');
 });
+
+test('migration refuses a registered conflicting skill at the new shared target even when absent on disk', async t => {
+  const {root,fetch,dest}=await fixture(t); const {configureTarget}=await import('./skillmgr.mjs');
+  const newDir=path.join(root,'claude','skills');
+  await register(root,'codex','demo','source-one',{},fetch); await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await register(root,'claude','demo','source-two',{},fetch);
+  const before=await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8');
+  await assert.rejects(configureTarget(root,'codex',{directory:newDir},{apply:true,confirm:async()=>true}),/登记冲突/);
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),before);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
+  await assert.rejects(fs.lstat(dest('claude')),{code:'ENOENT'});
+});
+
+test('remove cancels if shared content changes during confirmation', async t => {
+  const {root,fetch,dest}=await fixture(t); const {remove}=await import('./skillmgr.mjs');
+  await register(root,'codex','demo','source',{},fetch); await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  const before=await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8');
+  await assert.rejects(remove(root,'codex','demo',{apply:true,confirm:async()=>{await fs.writeFile(path.join(dest('codex'),'SKILL.md'),'concurrent edit');return true},confirmShared:async()=>true}),/确认期间内容或引用变化/);
+  assert.equal(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),'concurrent edit');
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),before);
+});
+
+test('migration never overwrites a destination created during confirmation', async t => {
+  const {root,fetch,dest}=await fixture(t); const {configureTarget}=await import('./skillmgr.mjs');
+  await register(root,'codex','demo','source',{mode:'copy'},fetch); await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  const target=path.join(root,'new-target'); const before=await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8');
+  await assert.rejects(configureTarget(root,'codex',{directory:target},{apply:true,confirm:async()=>{await fs.mkdir(path.join(target,'demo'),{recursive:true});await fs.writeFile(path.join(target,'demo','external.txt'),'keep');return true}}),/确认期间发生变化/);
+  assert.equal(await fs.readFile(path.join(target,'demo','external.txt'),'utf8'),'keep');
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),before);
+});
+
+test('remove restores persisted manifest when save succeeds and then reports failure', async t => {
+  const {root,fetch,dest}=await fixture(t); const {remove,saveManifest}=await import('./skillmgr.mjs');
+  await register(root,'codex','demo','source',{},fetch); await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  const before=await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8');
+  await assert.rejects(remove(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>true,save:async(r,d)=>{await saveManifest(r,d);throw Error('after write')}}),/after write/);
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),before);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
+});
+
+test('migration restores persisted manifest when save succeeds and then reports failure', async t => {
+  const {root,fetch,dest}=await fixture(t); const {configureTarget,saveManifest}=await import('./skillmgr.mjs');
+  await register(root,'codex','demo','source',{mode:'copy'},fetch); await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  const before=await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'), target=path.join(root,'new-target');
+  await assert.rejects(configureTarget(root,'codex',{directory:target},{apply:true,confirm:async()=>true,save:async(r,d)=>{await saveManifest(r,d);throw Error('after write')}}),/after write/);
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),before);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
+  await assert.rejects(fs.lstat(path.join(target,'demo')),{code:'ENOENT'});
+});

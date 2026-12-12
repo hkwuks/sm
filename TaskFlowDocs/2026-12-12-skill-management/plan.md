@@ -96,24 +96,24 @@
 - Dependencies: Steps 1–3。
 - Files: 目标管理、CLI 和测试。
 - Implementation checklist:
-  - [ ] 显示旧/新路径、每个受管理项、冲突、共享引用及备份位置；apply 前拒绝未知基线、已修改或冲突。
-  - [ ] 迁移完成后更新清单并核对；失败恢复，未登记文件和其他 Agent 保留。
+  - [x] 显示旧/新路径、每个受管理项、冲突、共享引用及备份位置；apply 前拒绝未知基线、已修改或冲突。
+  - [x] 迁移完成后更新清单并核对；失败恢复，未登记文件和其他 Agent 保留。
 - Acceptance: AC3、AC5。
 - Verification: 多 skill、共享与独立、跨盘、同路径、冲突、junction 修改和失败恢复。
 - Rollback: 从已校验备份恢复文件、链接和清单。
-- Status: pending
+- Status: done
 
 ### Step 6 — 双语文档与项目 skill
 - Goal: 清楚说明命令、数据所有权、共享影响及中断恢复。
 - Dependencies: Steps 1–5 的实际行为。
 - Files: README.md、README.zh-CN.md、skills/sm/SKILL.md。
 - Implementation checklist:
-  - [ ] 更新删除、迁移、待安装状态和 `.sm-old-*`/`.sm-new-*` 恢复说明。
-  - [ ] 明确旧 npm 版本与新布局不兼容及当前可恢复的升级路径。
+  - [x] 更新删除、迁移、待安装状态和 `.sm-old-*`/`.sm-new-*` 恢复说明。
+  - [x] 明确旧 npm 版本与新布局不兼容及当前可恢复的升级路径。
 - Acceptance: AC4、AC6。
 - Verification: 双语逐项核对 CLI help 和实际错误；验证 skill 格式。
 - Rollback: 回退文档。
-- Status: pending
+- Status: done
 
 ### Step 7 — 集成、打包与交付
 - Goal: 完整验证、代码审查并准备 PR 和版本交付。
@@ -125,19 +125,22 @@
 - Acceptance: AC5、AC6。
 - Verification: Windows 和 Linux CI、隔离包运行、git diff 检查、审计结果。
 - Rollback: 保留 main 和用户备份；不自行更新真实安装。
-- Status: pending
+- Status: in_progress
 
 ## Checkpoints
 - Steps 1–2 完成后检查 API 语义和本地修改保护；Steps 3–5 完成后演练共享删除与迁移失败恢复；Step 7 进行包与 CI 验证。
 
 ## Verification / Review
 - v1 进行中：调用 skills 公开 `searchSkills` 和 `detectAgents`，用隔离实验确认 `listSkills`/`removeSkills` 只能依据其自身目标和锁文件，不能直接替代 sm 自定义状态操作；无可安全移除的同语义删除代码，不虚报代码减少。
-- v1 进行中：登记未安装列表、共享内容本地修改预览、删除预览/取消、独立副本、共享多引用和最后引用、非 TTY、安全备份及失败回滚测试通过；当前 47 项测试通过。
-- v1 进行中：目标迁移多 skill、同路径引用、已修改/冲突和保存失败回滚已进行隔离测试；跨盘与真实 CLI 验证待完成。
+- v1 进行中：登记未安装列表、共享内容本地修改预览、删除预览/取消、独立副本、共享多引用和最后引用、非 TTY、安全备份及失败回滚测试通过；当前 52 项测试通过。
+- v1 进行中：目标迁移多 skill、同路径引用、已修改/冲突和保存失败回滚已进行隔离测试；已使用真实 CLI 从 D 盘迁移至 C 盘，并验证交互删除和备份；隔离目录已清理。
 - 上一轮隔离实验已复现 list、共享 diff、目标变更及旧 npm 版本不兼容；本轮仍需基于新实现验证。
 - 公开 API 对照实验：installSkills/listSkills/removeSkills 在 project/.agents/skills 内处理锁定 skill；另一个自定义目录中的同名文件不受影响，因此不能将 removeSkills 直接当作 sm 自定义路径删除实现。
 
 - 依赖实验：在独立项目覆盖 tar 至 8.1.7 后审计为 0，真实 tar.gz 安装通过；但将带 overrides 的模拟包安装到另一项目时解析回 tar 7.5.24，故 root overrides 不能证明发布包安全；含 npm-shrinkwrap 的模拟包在消费者中同样解析回 tar 7.5.24。捆绑 tar 8 的实验审计为 0，但 npm ls 报依赖范围不匹配，不能当作完整修复。tar 8 存在上游公开的破坏性 API 变更，需验证消费者实际依赖树。
+
+- 验证：`npm run typecheck`、`npm test`（52 通过）、`npm pack --dry-run`、`git diff --check` 通过；隔离包安装后完成 init、target、add-source、list 和 rm 预览；项目 skill YAML 前置信息有效。首次包测试因测试数据目录未创建而失败，创建后重跑通过。
+- 审计：`npm audit --audit-level=high` 报 2 个高危依赖（skills / tar）；不是本次新增依赖，消费者侧有效修复尚未确认。Linux 验证交由 GitHub CI。
 
 ## Change Log
 - v1：用户确认删除及迁移策略，保留数据和其他 Agent 的独立性。

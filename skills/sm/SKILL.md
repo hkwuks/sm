@@ -1,6 +1,6 @@
 ---
 name: sm
-description: Use the sm CLI to install, inspect, and update agent skills while preserving per-agent settings and local edits. Use when the user asks for sm or their sm-based skill manager to manage, check, or update skills.
+description: Use the sm CLI to install, inspect, update, migrate, and remove agent skills while preserving per-agent settings and local edits. Use when the user asks for sm or their sm-based skill manager to manage, check, or update skills.
 ---
 
 # Manage skills with sm
@@ -27,4 +27,6 @@ Shared mode is the default. It stores one copy for compatible registrations and 
 - Do not bypass an unknown baseline, local changes, a changed link target, a shared-store conflict, or a Vercel `skills` lock. Explain the conflict and let the user choose how to proceed.
 - `lark-*` and `agent-browser` are treated as CLI-managed by sm and cannot be registered or updated through this general flow. Follow the relevant CLI's documented workflow when requested; do not invent a generic override.
 - sm detects `metadata.requires.bins` in frontmatter, but does not automatically detect CLI dependencies mentioned only in prose. For a detected dependency, it requires `--cli <name> --cli-version <exact-version> --ref <verified-git-ref>`; a dependency alone does not establish a version relationship. Obtain that relationship from upstream documentation or the maintainer; if it cannot be verified, explain the limitation and stop rather than inventing a mapping. sm checks the installed CLI version but does not infer the mapping or update the CLI. Multiple declared CLIs are not supported by the general update path.
-- sm does not offer a general remove or unattended-update command. Do not invent flags or edit its manifest or skill directories to work around a rejected operation.
+- To remove a registered skill for one agent, preview with `sm rm <skill> --agent <agent>`, then use `--apply` only when authorized. The last known shared reference triggers a separate question about deleting shared content; default to retaining it. If multiple agents use the same physical target, the target remains visible to them.
+- For a configured agent with managed skills, `sm target <agent> --path <new-path>` previews a migration; add `--apply` to confirm and back up the managed data. Keep unregistered data and other agents intact. Backups under `skill-manager/backups/` contain private paths and possibly skill contents.
+- sm has no unattended-update command. Do not invent flags or edit its manifest or skill directories to work around a rejected operation.
