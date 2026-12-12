@@ -19,7 +19,7 @@ Use Node.js 22.20 or later. Run the relevant checks in the working tree containi
 npm ci
 npm run typecheck
 npm test
-npm pack --dry-run
+npm run verify:package
 npm audit --audit-level=high
 ```
 
