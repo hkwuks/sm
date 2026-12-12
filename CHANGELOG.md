@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.2 — 2026-12-12
+
+- Add `sm rm` with a preview, backups, and separate confirmation before removing the last known shared copy.
+- Preview and migrate managed skills when an agent's target directory changes, while preserving local edits and files managed outside sm.
+- Add `sm find` and `sm detect`. Show registered skills that are missing from their target.
+- Use readable shared-store paths and document removal and migration in the project skill.
+- Bundle `tar@8.1.7` with `skills` until Vercel publishes the fixed dependency. Verify the actual archive with npm and pnpm before publishing.
+
 ## 0.0.1 — 2026-12-11
 
 - Add a CLI for managing agent skills in shared or independent directories.

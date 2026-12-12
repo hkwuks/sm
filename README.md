@@ -37,7 +37,7 @@ sm
 On Windows, use a path such as `D:\MySkills` for `--root`. If PowerShell blocks scripts, run `sm.cmd` or `skillmgr.cmd`. The three installed commands, `sm`, `sk`, and `skillmgr`, share the same interface.
 
 > [!NOTE]
-> The published npm version `0.0.1` uses the old shared-store layout and cannot manage the newer readable layout. Do not replace a newer development installation with that version without a verified migration and backup.
+> Version 0.0.2 uses readable shared-store paths. Back up your state root before switching between 0.0.1 and newer versions.
 
 `init` records the state root without changing skills. The configuration is stored under `%APPDATA%\skillmgr\config.json` on Windows. An existing different configuration is not overwritten. Use `SKILLMGR_ROOT` or `--root` for a temporary override; `--root` takes precedence.
 
