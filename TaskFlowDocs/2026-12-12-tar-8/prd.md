@@ -1,6 +1,6 @@
 # 提前修复 tar 依赖
 > Task version: v1
-> Status: in_progress
+> Status: checking
 
 ## Goal
 让 sm 的实际 npm 安装包在上游发版前使用修复版 tar。

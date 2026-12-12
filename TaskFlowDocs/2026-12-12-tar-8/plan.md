@@ -1,6 +1,6 @@
 # Plan — 提前升级 tar
 > Task version: v1
-> Status: in_progress
+> Status: checking
 
 No spec required — one dependency and its packaging and verification path.
 
@@ -55,11 +55,11 @@ No spec required — one dependency and its packaging and verification path.
 - Files: 消费者验证脚本、CI。
 - Implementation checklist:
   - [x] 验证新包的 npm、pnpm 安装；确认旧包被拒绝。
-  - [ ] 在 Windows、Linux CI 验证归档。
+  - [x] 在 Windows、Linux CI 验证归档。
 - Acceptance: AC2、AC3。
 - Verification: 安装实际归档而非引用仓库 node_modules。
 - Rollback: 回退版本门槛和对应脚本。
-- Status: in_progress
+- Status: done
 
 ### Step 3 — Release 和交付
 - Goal: 发布工作流发布经过验证的同一归档；在独立 PR 审查。
@@ -67,11 +67,11 @@ No spec required — one dependency and its packaging and verification path.
 - Files: 发布工作流、RELEASE.md、任务记录。
 - Implementation checklist:
   - [x] 发布入口先打包并验证，然后使用同一归档。
-  - [ ] 记录依赖恢复条件与测试结果。
+  - [x] 记录依赖恢复条件与测试结果。
 - Acceptance: AC3。
 - Verification: 核对工作流并通过 CI，不执行 npm 发布。
 - Rollback: 回退本 PR。
-- Status: in_progress
+- Status: done
 
 ## Checkpoints
 - 锁与标准 pack → 消费者解析 → 发布入口与 CI。
@@ -81,6 +81,9 @@ No spec required — one dependency and its packaging and verification path.
 
 - Windows：干净 npm ci、npm run typecheck、npm test（32/32）、npm run verify:package、npm audit --audit-level=high（0）通过。
 - 已发布 0.0.1 的消费者树解析 tar 7.5.24，对其执行同一校验得到预期的非零退出。工作流 YAML 校验通过。
+
+- PR #8 的 Windows 和 Ubuntu CI 均通过。CI 日志各有 32 项测试通过，并显示 npm / pnpm 安装后实际加载 tar 8.1.7；信息性审计输出 0 漏洞。
+- 模拟 Release：标准 npm pack 生成归档后验证同一文件，npm / pnpm 均通过。归档 1,153,496 bytes，包含 skills 和 tar 许可证。未执行发布。
 
 ## Change Log
 - v1：用户批准提前升级、随包交付、单独 PR 和 tar 门槛。
