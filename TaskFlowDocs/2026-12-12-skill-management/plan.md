@@ -1,6 +1,6 @@
 # Plan — 安全复用与 skill 管理
 > Task version: v1
-> Status: ready
+> Status: in_progress
 
 ## Spec Pointers
 - `spec.md`
@@ -35,11 +35,11 @@
 - Layer ownership: skills API 负责其公开能力；sm 对自定义状态和数据保护负责；测试不通过修改安全断言或外部锁来取得成功。
 
 ## Approval
-- Status: requested
-- Approved by: pending
-- Approved at: pending
-- Approved version: pending
-- Approved scope: pending
+- Status: approved
+- Approved by: user
+- Approved at: 2026-12-12 12:17 +0800
+- Approved version: v1
+- Approved scope: PRD / Spec / Plan
 
 ## Steps
 

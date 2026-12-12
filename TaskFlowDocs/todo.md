@@ -49,7 +49,7 @@
 ## 提高 skills API 复用，修复管理问题并增加安全删除
 
 - ID: TF-20261212-941d37
-- Status: promoted
+- Status: in_progress
 - Priority: normal
 - Owner: Unknown
 - Source: user request 2026-12-12

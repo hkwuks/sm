@@ -1,6 +1,6 @@
 # 提高 skills API 复用，修复管理问题并增加安全删除
 > Task version: v1
-> Status: ready
+> Status: in_progress
 
 ## Goal
 在保留每个 Agent 的目标路径、独立版本、共享模式及数据保护的前提下，验证并增加对 skills 公开 API 的实际复用，修复已发现的管理问题并提供安全删除。
