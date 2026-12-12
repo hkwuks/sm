@@ -1,6 +1,6 @@
 # Plan — 安全复用与 skill 管理
 > Task version: v1
-> Status: checking
+> Status: completed
 
 ## Spec Pointers
 - `spec.md`
@@ -141,6 +141,8 @@
 
 - 验证：`npm run typecheck`、`npm test`（52 通过）、`npm pack --dry-run`、`git diff --check` 通过；隔离包安装后完成 init、target、add-source、list 和 rm 预览；项目 skill YAML 前置信息有效。首次包测试因测试数据目录未创建而失败，创建后重跑通过。
 - 审计：`npm audit --audit-level=high` 报 2 个高危依赖（skills / tar）；不是本次新增依赖，消费者侧有效修复尚未确认。GitHub PR #7 的 Windows 和 Ubuntu 验证均通过；安全作业为信息性，不表示审计无漏洞。
+
+- 合并已包含 tar 修复的 main（f716637）后，重新执行 npm ci、类型检查、52 项测试、Windows 隔离 npm/pnpm 安装和 npm audit：实际 tar 8.1.7，审计 0 条。TF-20261211-7c0232 已由 PR #8 交付并归档；上述旧审计是合并前的历史记录。
 
 ## Change Log
 - v1：用户确认删除及迁移策略，保留数据和其他 Agent 的独立性。
