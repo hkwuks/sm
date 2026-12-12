@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.4 — 2026-12-13
+
+- Adopt existing skills in place after verifying their full contents against an upstream source. A historical baseline can be verified separately from the ref to track.
+- Move compatible copies across agents to one readable shared directory. sm backs up the copies, verifies the links, and rolls back a failed batch.
+- Preview either direct command as JSON and apply with the matching digest after host approval, or confirm the batch in a terminal.
+- Include source refs, installed commits, CLI bindings, and resolved shared paths in the JSON inventory.
+
 ## 0.0.3 — 2026-12-12
 
 - Preview skill installations, updates, removals, target migrations, and other management operations with `sm plan … --json`.
