@@ -1,8 +1,8 @@
-import { applyInteractive, remove as removeSkill } from './skillmgr.mjs';
+import { adopt, applyInteractive, remove as removeSkill, saveManifest, share } from './skillmgr.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { Ask } from './types.mjs';
+import type { Ask, SkillEntry } from './types.mjs';
 import { test, type TestContext } from 'node:test';
 import type { InteractiveDeps } from './skillmgr.mjs';
 import assert from 'node:assert/strict';
@@ -581,4 +581,126 @@ test('last shared removal and cleanup are separately approved and revalidated', 
   assert.ok(await fs.stat(store));
   await run(['rm','demo','--agent','claude'],async()=> 'yes');
   await assert.rejects(fs.stat(store),{code:'ENOENT'});
+});
+
+test('batch adoption checks the entire selection and preserves a verified historical baseline', async t => {
+  const {root,source,fetch,dest} = await fixture(t);
+  await register(root,'codex','demo','old-source',{mode:'copy'},fetch);
+  await fs.cp(source,dest('codex'),{recursive:true});
+  await fs.cp(source,dest('claude'),{recursive:true});
+  const prior = await readManifest(root);
+  const ref = '0123456789abcdef0123456789abcdef01234567';
+  const observed: Array<string | null> = [];
+  const fetchHistory = async (entry: SkillEntry) => {
+    observed.push(entry.ref);
+    return {dir:source,commit:ref};
+  };
+  const options = {ref:'main',baselineRef:ref,fetch:fetchHistory,log:()=>{}};
+  const changed = path.join(dest('claude'),'scripts','demo.js');
+  await fs.appendFile(changed,' local edit');
+  await assert.rejects(adopt(root,'demo',['codex','claude'],'new-source',options),/本地内容与已验证/);
+  assert.deepEqual(await readManifest(root),prior);
+  await fs.copyFile(path.join(source,'scripts','demo.js'),changed);
+  const original = await snapshot(dest('codex'));
+  const preview = await adopt(root,'demo',['claude','codex'],'new-source',{...options,apply:false});
+  assert.deepEqual(preview.targets.map(target=>target.agent),['claude','codex']);
+  assert.deepEqual(await readManifest(root),prior);
+  const result = await adopt(root,'demo',['codex','claude'],'new-source',options);
+  assert.ok(result.backup);
+  const after = await readManifest(root);
+  for (const agent of ['codex','claude']) {
+    assert.equal(after.entries[agent].demo.source,'new-source');
+    assert.equal(after.entries[agent].demo.ref,'main');
+    assert.equal(after.entries[agent].demo.commit,ref);
+    assert.deepEqual(await snapshot(dest(agent)),original);
+  }
+  assert.ok(observed.length && observed.every(value=>value===ref));
+});
+
+test('batch sharing rolls back all copied targets and reuses the verified shared store', async t => {
+  const {root,source,fetch,dest} = await fixture(t);
+  const names = ['codex','claude','dsh'];
+  for (const agent of names) {
+    await fs.cp(source,dest(agent),{recursive:true});
+    await register(root,agent,'demo','upstream',{mode:'copy',log:()=>{}},fetch);
+  }
+  const prior = await readManifest(root);
+  const original = await snapshot(source);
+  const shareDir = path.join(root,'skill-manager','store','demo');
+  await assert.rejects(share(root,'demo',names,{log:()=>{},save:async (r,m)=>{
+    await saveManifest(r,m);
+    throw Error('injected post-save failure');
+  }}),/injected post-save failure/);
+  assert.deepEqual(await readManifest(root),prior);
+  await assert.rejects(fs.lstat(shareDir),{code:'ENOENT'});
+  for (const agent of names) {
+    assert.ok((await fs.lstat(dest(agent))).isDirectory());
+    assert.deepEqual(await snapshot(dest(agent)),original);
+  }
+  const changed = path.join(dest('claude'),'SKILL.md');
+  await fs.appendFile(changed,'\nlocal edit');
+  await assert.rejects(share(root,'demo',names,{log:()=>{}}),/本地内容不一致/);
+  assert.deepEqual(await readManifest(root),prior);
+  await fs.copyFile(path.join(source,'SKILL.md'),changed);
+  let prompts = 0;
+  await assert.rejects(applyInteractive(['share','demo','--agent','codex,claude','--root',root],async()=>{
+    prompts++;
+    return 'no';
+  },()=>{}),/已取消/);
+  assert.equal(prompts,1);
+  assert.deepEqual(await readManifest(root),prior);
+  const result = await share(root,'demo',['codex','claude'],{log:()=>{}});
+  assert.ok(result.backup);
+  const dirs = await Promise.all(['codex','claude'].map(agent=>fs.realpath(dest(agent))));
+  assert.ok(dirs.every(p=>p===dirs[0]));
+  assert.ok((await fs.lstat(dest('codex'))).isSymbolicLink());
+  assert.deepEqual(await snapshot(dirs[0]),original);
+  assert.ok((await fs.lstat(dest('dsh'))).isDirectory());
+  await share(root,'demo',names,{log:()=>{}});
+  assert.equal(await fs.realpath(dest('dsh')),dirs[0]);
+  assert.equal((await share(root,'demo',names,{log:()=>{}})).backup,undefined);
+});
+
+test('direct batch CLI binds the headless apply to the preview and refuses stale state', async t => {
+  const {root,source,dest} = await fixture(t);
+  for (const agent of ['codex','claude']) await fs.cp(source,dest(agent),{recursive:true});
+  const exec = promisify(execFile);
+  const bin = fileURLToPath(new URL('./skillmgr.mjs',import.meta.url));
+  const run = (args: string[]) => exec(process.execPath,[bin,...args,'--root',root,'--json']);
+  const blocked = (pattern: RegExp, field: 'reason' | 'code' = 'reason') => (error: unknown) => {
+    if (!(error instanceof Error) || !('stdout' in error) || typeof error.stdout !== 'string') return false;
+    const result = JSON.parse(error.stdout);
+    assert.equal(result.status,'blocked');
+    assert.match(result[field],pattern);
+    return true;
+  };
+  const base = ['adopt','demo','--source',source,'--agent','codex,claude'];
+  const preview = JSON.parse((await run(base)).stdout);
+  assert.equal(preview.status,'preview');
+  assert.match(preview.planId,/^[0-9a-f]{64}$/);
+  assert.deepEqual((await readManifest(root)).entries,{});
+  await assert.rejects(run([...base,'--apply']),blocked(/需要 --expect/));
+  const changed = path.join(dest('claude'),'SKILL.md');
+  await fs.appendFile(changed,'\nchanged after preview');
+  await assert.rejects(run([...base,'--apply','--expect',preview.planId]),blocked(/本地内容与已验证/));
+  assert.deepEqual((await readManifest(root)).entries,{});
+  await fs.copyFile(path.join(source,'SKILL.md'),changed);
+  const applied = JSON.parse((await run([...base,'--apply','--expect',preview.planId])).stdout);
+  assert.equal(applied.status,'applied');
+  assert.equal(applied.details.targets.length,2);
+  const sharing = ['share','demo','--agent','codex,claude'];
+  const plan = JSON.parse((await run(sharing)).stdout);
+  assert.equal(plan.status,'preview');
+  assert.ok((await fs.lstat(dest('codex'))).isDirectory());
+  await assert.rejects(run([...sharing,'--apply','--expect','f'.repeat(64)]),blocked(/^STALE_PLAN$/,'code'));
+  assert.ok((await fs.lstat(dest('codex'))).isDirectory());
+  const common = JSON.parse((await run([...sharing,'--apply','--expect',plan.planId])).stdout);
+  assert.equal(common.status,'applied');
+  assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
+  assert.ok(common.details.backup);
+  const inventory = JSON.parse((await run(['list'])).stdout);
+  const entry = inventory.data.find((row: {agent:string;name:string})=>row.agent==='codex'&&row.name==='demo');
+  assert.equal(entry.mode,'shared');
+  assert.equal(entry.sharedPath,await fs.realpath(dest('codex')));
+  assert.equal(entry.source,source);
 });

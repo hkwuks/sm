@@ -154,6 +154,10 @@ interface InventoryRow {
   owner?: string;
   status: 'installed' | 'unregistered' | 'missing' | 'external' | 'invalid-link' | 'unavailable';
   detail?: string;
+  ref?: string | null;
+  commit?: string | null;
+  cli?: SkillEntry['cli'];
+  sharedPath?: string;
 }
 export async function list(root: string, data: Manifest, log: Log = output, collect?: (row: InventoryRow) => void) {
   const knownAgents = [...new Set([...agents, ...Object.keys(data.targets ?? {})])];
@@ -170,9 +174,14 @@ export async function list(root: string, data: Manifest, log: Log = output, coll
       let label = owner ? 'CLI 管理: ' + owner : entry?.source ?? '未登记';
       let status: InventoryRow['status'] = owner ? 'external' : entry ? 'installed' : 'unregistered';
       let detail: string | undefined;
+      let sharedPath: string | undefined;
       if (ent.isSymbolicLink()) {
         if (entry?.mode === 'shared') {
-          try { await inspectTarget(root, ent.name, entry, path.join(dir, ent.name)); label += ' [共享]'; }
+          try {
+            await inspectTarget(root,ent.name,entry,path.join(dir,ent.name));
+            sharedPath = await fs.realpath(path.join(dir,ent.name));
+            label += ' [共享]';
+          }
           catch (error) { detail=errorMessage(error);status='invalid-link';label += ' [链接异常: ' + detail + ']'; }
         } else {
           let related = null;
@@ -189,12 +198,16 @@ export async function list(root: string, data: Manifest, log: Log = output, coll
         }
       } else if (entry?.mode === 'copy') label += ' [独立]';
       log(`${agent.padEnd(9)} ${ent.name.padEnd(35)} ${label}`);
-      collect?.({agent,name:ent.name,directory:path.join(dir,ent.name),source:entry?.source,mode:entry?.mode,owner:owner??undefined,status,detail});
+      const group = entry?.sharedKey ? data.groups?.[entry.sharedKey] : undefined;
+      collect?.({agent,name:ent.name,directory:path.join(dir,ent.name),source:entry?.source,mode:entry?.mode,owner:owner??undefined,status,detail,
+        ref:entry?.ref,commit:group?.commit ?? entry?.commit,cli:entry?.cli,sharedPath});
     }
     for (const [name, entry] of Object.entries(data.entries[agent] ?? {})) {
       if (!seen.has(process.platform === 'win32' ? name.toLowerCase() : name)) {
         log(`${agent.padEnd(9)} ${name.padEnd(35)} ${entry.source} [已登记，未安装或缺失]`);
-        collect?.({agent,name,directory:path.join(dir,name),source:entry.source,mode:entry.mode,status:'missing'});
+        const group = entry.sharedKey ? data.groups?.[entry.sharedKey] : undefined;
+        collect?.({agent,name,directory:path.join(dir,name),source:entry.source,mode:entry.mode,status:'missing',
+          ref:entry.ref,commit:group?.commit ?? entry.commit,cli:entry.cli});
       }
     }
   }
@@ -500,6 +513,248 @@ async function discardHeld(held: string, kind: 'link'|'directory', content: Snap
     if (!matches) {log(`待清理对象已变化，保留供检查: ${held}`);return;}
     await fs.rm(held,{recursive:true,force:true});
   } catch(error) {log(`清理未完成，保留 ${held}: ${errorMessage(error)}`);}
+}
+
+type BatchOptions = Pick<UpdateOptions, 'apply' | 'review' | 'details' | 'log' | 'fetch' | 'save' | 'getVersion'>;
+type AdoptOptions = BatchOptions & Pick<RegisterOptions, 'ref' | 'cli' | 'cliVersion'> & {baselineRef?: string};
+interface BatchTarget {
+  agent: string;
+  dest: string;
+  entry: SkillEntry | null;
+  before: Awaited<ReturnType<typeof inspectTarget>>;
+}
+interface BatchResult {
+  targets: Array<{
+    agent: string;
+    path: string;
+    mode: 'copy' | 'shared';
+    source: string;
+    ref: string | null;
+    commit: string | null;
+    cli: SkillEntry['cli'];
+    shared?: string;
+    previousSource?: string;
+  }>;
+  backup?: string;
+}
+
+function batchAgents(input: string[]) {
+  const selected = [...new Set(input.map(agent => agent.trim()))].sort();
+  if (!selected.length || selected.some(agent => !namePattern.test(agent) || badKeys.has(agent))) throw Error('需要明确指定有效的 Agent');
+  return selected;
+}
+
+async function batchTargets(root: string, data: Manifest, name: string, selected: string[], allowSharedPaths: boolean): Promise<BatchTarget[]> {
+  const owner = nativeOwner(name);
+  if (owner) throw Error('该 skill 由其他 CLI 管理：' + owner);
+  const targets: BatchTarget[] = [];
+  for (const agent of selected) {
+    const entry = getEntry(data,agent,name);
+    const dest = await targetPath(root,agent,name);
+    await protectExternal(root,data,agent,name);
+    const peers = await sameDestinationPeers(root,data,agent,name);
+    if (peers.some(peer => !allowSharedPaths || !selected.includes(peer))) {
+      throw Error('发现同目录的其他 Agent：' + peers.join(', ') + '；请先核对目标配置');
+    }
+    const before = await inspectTarget(root,name,entry ?? {source:'',ref:null,cli:null,baseline:null},dest);
+    if (before.kind === 'missing' || !before.content) throw Error(agent + ' 没有可接管或共享的已安装目录');
+    targets.push({agent,dest,entry,before});
+  }
+  return targets;
+}
+
+function batchResult(targets: BatchTarget[], entries: SkillEntry[], canonical?: string): BatchResult {
+  return {
+    targets: targets.map(({agent,dest,entry:previous},index) => {
+      const entry = entries[index];
+      return {agent,path:dest,mode:entry.mode ?? 'copy',source:entry.source,ref:entry.ref,commit:entry.commit ?? null,cli:entry.cli,shared:canonical,previousSource:previous?.source};
+    }),
+  };
+}
+
+async function verifyBatchTargets(root: string, data: Manifest, name: string, selected: string[], targets: BatchTarget[], allowSharedPaths: boolean) {
+  const current = await readManifest(root);
+  if (!same(current,data)) throw Error('操作期间清单发生变化');
+  const now = await batchTargets(root,current,name,selected,allowSharedPaths);
+  if (!same(now,targets)) throw Error('操作期间目录或文件发生变化');
+}
+
+async function saveBatchManifest(root: string, previous: Manifest, next: Manifest, save: typeof saveManifest) {
+  try { await save(root,next); }
+  catch (error) {
+    const current = await readManifest(root);
+    if (!same(current,previous)) {
+      if (!same(current,next)) throw Error('清单已变化，保留供检查',{cause:error});
+      await saveManifest(root,previous);
+    }
+    throw error;
+  }
+}
+
+export async function adopt(root: string, name: string, inputAgents: string[], source: string, opts: AdoptOptions = {}): Promise<BatchResult> {
+  validateName(name);
+  safeSource(source);
+  const selected = batchAgents(inputAgents);
+  if (opts.baselineRef && !/^[a-f\d]{7,64}$/i.test(opts.baselineRef)) throw Error('历史基线需要 Git 提交哈希');
+  if (Boolean(opts.cli) !== Boolean(opts.cliVersion) || (opts.cli && !opts.ref)) throw Error('CLI 绑定需要 --cli、--cli-version 和已验证的 --ref');
+  if (opts.cliVersion && !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(opts.cliVersion)) throw Error('CLI 版本必须是完整版本号');
+  const log = opts.log ?? output;
+  const run = async () => {
+    const data = await readManifest(root);
+    const targets = await batchTargets(root,data,name,selected,false);
+    if (targets.some(({entry,before}) => entry?.mode === 'shared' || before.kind !== 'directory')) throw Error('请为接管选择独立目录');
+    const requested: SkillEntry[] = targets.map(({entry}) => ({
+      source,ref:opts.ref ?? null,mode:'copy',baseline:null,
+      cli: opts.cli && opts.cliVersion ? {name:opts.cli,version:opts.cliVersion} : entry?.cli ?? null,
+    }));
+    const stagedEntry = {...requested[0],ref:opts.baselineRef ?? requested[0].ref};
+    return inStage(stagedEntry,name,async ({dir,commit}) => {
+      if (opts.baselineRef && !commit) throw Error('无法核实上游历史提交');
+      const remote = await snapshot(dir);
+      if (!remote) throw Error('上游 skill 不存在');
+      const nextEntries = requested.map(entry => ({...entry,commit,baseline:remote}));
+      let matches = true;
+      for (const [index,target] of targets.entries()) {
+        log(target.agent + ': ' + target.dest + ' \u2192 ' + source);
+        if (!same(target.before.content,remote)) {
+          await showDiff(target.dest,dir,target.before.content,remote,opts.details,log);
+          matches = false;
+        }
+        const entry = nextEntries[index];
+        if (entry.cli && !entry.ref) throw Error('为保留 CLI 绑定，请指定已验证的跟踪 ref');
+        await verifyDeclaredCli(entry,[dir,target.dest]);
+        await verifyCli(entry,opts.getVersion);
+      }
+      if (!matches) throw Error('本地内容与已验证的上游基线不一致');
+      const result = batchResult(targets,nextEntries);
+      if (targets.every(({entry},index) => same(entry,nextEntries[index]))) return result;
+      const next = structuredClone(data);
+      for (const [index,{agent}] of targets.entries()) {
+        next.entries[agent] ??= {};
+        next.entries[agent][name] = nextEntries[index];
+      }
+      log('接管会保留现有文件。');
+      log('清单备份目录: ' + path.join(root,'skill-manager','backups'));
+      opts.review?.({action:'adopt',name,source,ref:opts.ref ?? null,baselineRef:opts.baselineRef ?? null,manifest:data,targets,result});
+      if (opts.apply === false) return result;
+      await verifyBatchTargets(root,data,name,selected,targets,false);
+      const backup = await backupState(root,data,[],'adopt-'+name);
+      await verifyBatchTargets(root,data,name,selected,targets,false);
+      await saveBatchManifest(root,data,next,opts.save ?? saveManifest);
+      log('备份: ' + backup);
+      return {...result,backup};
+    },opts.fetch);
+  };
+  return opts.apply === false ? run() : withLock(root,run);
+}
+
+async function restoreSharedCopies(held: Array<{target: BatchTarget; hold: string}>, canonical: string) {
+  const problems: string[] = [];
+  for (const {target,hold} of held.reverse()) {
+    try {
+      const current = await statSafe(target.dest);
+      if (current) {
+        if (!current.isSymbolicLink() || !samePhysical(await fs.realpath(target.dest),await fs.realpath(canonical))) {
+          throw Error('目标已改变，保留原副本：' + hold);
+        }
+        await fs.unlink(target.dest);
+      }
+      await fs.rename(hold,target.dest);
+    } catch (error) { problems.push(errorMessage(error)); }
+  }
+  return problems;
+}
+
+export async function share(root: string, name: string, inputAgents: string[], opts: BatchOptions = {}): Promise<BatchResult> {
+  validateName(name);
+  const selected = batchAgents(inputAgents);
+  const log = opts.log ?? output;
+  const run = async () => {
+    const data = await readManifest(root);
+    const targets = await batchTargets(root,data,name,selected,true);
+    const first = targets[0].entry, content = targets[0].before.content;
+    if (!first || !content) throw Error('请先接管该 skill');
+    const key = groupKey(name,first);
+    const group = data.groups?.[key];
+    const directory = group?.directory ?? await allocateSharedDirectory(root,data,name);
+    const nextEntry: SkillEntry = {...first,mode:'shared',sharedKey:key,sharedDir:directory,baseline:content};
+    const canonical = await sharedLocation(root,name,nextEntry);
+    const stored = await snapshot(canonical);
+    if (group && (!same(stored,group.baseline) || (stored !== null && (group.commit ?? null) !== (first.commit ?? null)))) {
+      throw Error('已有共享内容、基线或提交不一致');
+    }
+    if (stored !== null && (!group || !same(stored,content))) throw Error('已有共享内容与选定副本不一致');
+
+    for (const target of targets) {
+      const {entry,before,agent,dest} = target;
+      if (!entry || groupKey(name,entry) !== key || (entry.commit ?? null) !== (first.commit ?? null)) {
+        throw Error(agent + ' 的来源、版本或 CLI 绑定与其他 Agent 不一致');
+      }
+      const baseline = entry.mode === 'shared' ? group?.baseline : entry.baseline;
+      if (!baseline || !same(before.content,baseline) || !same(before.content,content)) throw Error(agent + ' 的基线或本地内容不一致');
+      if (entry.mode === 'shared' && (before.kind !== 'link' || entry.sharedKey !== key || entry.sharedDir !== directory)) {
+        throw Error(agent + ' 的现有共享链接不一致');
+      }
+      if (nestedPaths(canonical,dest)) throw Error('共享路径与目标目录重叠');
+      log(agent + ': ' + dest + ' \u2192 ' + canonical);
+    }
+    await verifyDeclaredCli(nextEntry,targets.map(target => target.dest));
+    await verifyCli(nextEntry,opts.getVersion);
+    const entries = targets.map(() => nextEntry);
+    const result = batchResult(targets,entries,canonical);
+    const changes = targets.filter(target => target.before.kind === 'directory');
+    if (!changes.length) return result;
+    const unique = changes.flatMap((target,index) => target.entry && changes.findIndex(other => samePhysical(target.dest,other.dest)) === index
+      ? [{...target,entry:target.entry}] : []);
+    const next = structuredClone(data);
+    next.groups ??= {};
+    next.groups[key] = {directory,commit:first.commit ?? null,baseline:content};
+    for (const {agent} of targets) next.entries[agent][name] = nextEntry;
+
+    log('副本备份目录: ' + path.join(root,'skill-manager','backups'));
+    opts.review?.({action:'share',name,manifest:data,targets,shared:canonical,stored,result});
+    if (opts.apply === false) return result;
+    await verifyBatchTargets(root,data,name,selected,targets,true);
+    const backup = await backupState(root,data,unique.map(target => target.dest),'share-'+name);
+    await verifyBatchTargets(root,data,name,selected,targets,true);
+    if (!same(await snapshot(canonical),stored)) throw Error('操作期间共享目录发生变化');
+    const held: Array<{target: BatchTarget; hold: string}> = [];
+    let staging: string | undefined;
+    let created = false;
+    try {
+      if (stored === null) {
+        await fs.mkdir(path.dirname(canonical),{recursive:true});
+        staging = path.join(path.dirname(canonical),'.sm-share-'+uid());
+        await fs.cp(unique[0].dest,staging,{recursive:true,errorOnExist:true,force:false});
+        if (!same(await snapshot(staging),content) || await statSafe(canonical)) throw Error('准备共享内容时目录发生变化');
+        await fs.rename(staging,canonical);
+        staging = undefined;
+        created = true;
+      }
+      for (const target of unique) {
+        await protectExternal(root,data,target.agent,name);
+        if (!same(await inspectTarget(root,name,target.entry,target.dest),target.before)) throw Error('切换期间副本发生变化：' + target.dest);
+        const hold = path.join(path.dirname(target.dest),'.sm-share-'+uid());
+        await fs.rename(target.dest,hold);
+        held.push({target,hold});
+        await fs.symlink(canonical,target.dest,process.platform === 'win32' ? 'junction' : 'dir');
+        const current = await inspectTarget(root,name,nextEntry,target.dest);
+        if (current.kind !== 'link' || !same(current.content,content)) throw Error('共享链接校验失败：' + target.dest);
+      }
+      if (!same(await snapshot(canonical),content)) throw Error('切换期间共享内容发生变化');
+      await saveBatchManifest(root,data,next,opts.save ?? saveManifest);
+    } catch (error) {
+      const problems = await restoreSharedCopies(held,canonical);
+      if (created && !problems.length) await discardHeld(canonical,'directory',content,null,log);
+      throw Error(errorMessage(error) + (problems.length ? '；恢复失败：' + problems.join('；') : '') + '；备份：' + backup,{cause:error});
+    } finally {
+      if (staging) await fs.rm(staging,{recursive:true,force:true}).catch(error=>log('暂存目录清理失败: ' + errorMessage(error)));
+    }
+    for (const {target,hold} of held) await discardHeld(hold,'directory',target.before.content,null,log);
+    log('备份: ' + backup);
+    return {...result,backup};
+  };
+  return opts.apply === false ? run() : withLock(root,run);
 }
 
 async function reportModified(entry: SkillEntry, name: string, dir: string, baseline: Snapshot | null, actual: Snapshot | null, fetch?: FetchSkill, log: Log = output) {
@@ -995,6 +1250,7 @@ async function openMenu(root: string, action?: InteractiveAction) {
 
 const cliOptions = {
   root:{type:'string'}, agent:{type:'string'}, apply:{type:'boolean'}, ref:{type:'string'},
+  source:{type:'string'}, 'baseline-ref':{type:'string'}, expect:{type:'string'},
   cli:{type:'string'}, 'cli-version':{type:'string'}, path:{type:'string'}, scope:{type:'string'},
   project:{type:'string'}, mode:{type:'string'}, help:{type:'boolean'}, json:{type:'boolean'},
   version:{type:'boolean',short:'v'},
@@ -1005,6 +1261,7 @@ const aliases: Record<string,string> = {ls:'list', add:'add-source', c:'check', 
 const cliAction = (action = '') => Object.hasOwn(aliases, action) ? aliases[action] : action;
 type ChangeRun = (options: ChangeOptions) => Promise<unknown>;
 const changeActions = new Set(['init','target','add-source','install','update','remove','purge']);
+const directActions = new Set(['adopt','share']);
 type PlanStatus = 'preview' | 'no-change' | 'blocked';
 interface Approval {
   digest: string;
@@ -1023,7 +1280,8 @@ const planLifetime = 15 * 60 * 1000;
 async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
   const [raw, name, source] = positionals;
   const action = cliAction(raw);
-  if (!changeActions.has(action) || values.apply || values.json || values.help || values.version) throw Error('预览需要明确的管理操作和参数');
+  if ((!changeActions.has(action) && !directActions.has(action)) || values.apply || values.json || values.help || values.version || values.expect !== undefined) throw Error('预览需要明确的管理操作和参数');
+  if (action !== 'adopt' && (values.source !== undefined || values['baseline-ref'] !== undefined)) throw Error('来源和历史基线参数仅用于 adopt');
   if (action === 'init' && positionals.length === 1 && values.root) {
     return opts => init(values.root,process.env,opts);
   }
@@ -1034,6 +1292,17 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
     const physicalRoot = await fs.realpath(root);
     return run({...opts,review: state => opts.review!({...state,root,physicalRoot})});
   };
+  if (directActions.has(action) && name && positionals.length === 2 && values.agent) {
+    if (values.path !== undefined || values.scope !== undefined || values.project !== undefined || values.mode !== undefined) throw Error('参数不适用于此动作');
+    const selected = values.agent.split(',');
+    if (action === 'share') {
+      if (values.ref !== undefined || values.cli !== undefined || values['cli-version'] !== undefined) throw Error('share 使用已登记的版本和 CLI 绑定');
+      return bindRoot(opts => share(root,name,selected,opts));
+    }
+    if (!values.source) throw Error('adopt 需要 --source');
+    const {source,ref,cli} = values;
+    return bindRoot(opts => adopt(root,name,selected,source,{...opts,ref,cli,cliVersion:values['cli-version'],baselineRef:values['baseline-ref']}));
+  }
   if (action === 'target' && name && positionals.length === 2) {
     return bindRoot(opts => configureTarget(root,name,{directory:values.path,scope:values.scope,project:values.project},opts));
   }
@@ -1073,7 +1342,7 @@ async function preview(args: string[], run?: ChangeRun, details = true): Promise
   let summary: Record<string,unknown> | undefined;
   try {
     run ??= await mutation(command);
-    await run({
+    const reviewed = await run({
       apply:false, details, log:line => lines.push(line),
       review(state) {
         if (typeof state.dest === 'string') lines.unshift('实际目标: ' + state.dest);
@@ -1088,6 +1357,7 @@ async function preview(args: string[], run?: ChangeRun, details = true): Promise
           ['root','physicalRoot','file','parent','dest','canonical','shared','peers','affected','registered','lastShared','record','oldDir','newPeers','commit'].includes(key)));
       },
     });
+    if (directActions.has(action) && isRecord(reviewed)) summary = {...summary,...reviewed};
   } catch (error) {
     return {result:{schema:1,action,status:'blocked',lines:details ? lines : lines.filter(line=>!line.includes('\n')),reason:errorMessage(error)}};
   }
@@ -1109,7 +1379,7 @@ async function applyConfirmed(approval: Approval, run: ChangeRun, log: Log) {
   const notes: string[] = [];
   try {
     if (approval.expiresAt <= Date.now()) throw Error('变更计划已过期，请重新预览');
-    await run({
+    const result = await run({
       apply:true, log:line=>notes.push(line),
       review(state) {
         if (validated || approval.expiresAt <= Date.now() || approval.digest !== digestState(state)) {
@@ -1120,6 +1390,7 @@ async function applyConfirmed(approval: Approval, run: ChangeRun, log: Log) {
       },
     });
     if (!validated) throw Error('该计划已应用或状态已变化，请重新预览');
+    return result;
   } finally {
     if (validated) for (const line of notes) log(cleanReviewLine(line));
   }
@@ -1157,10 +1428,49 @@ export async function applyInteractive(args: string[], ask: Ask, log: Log = outp
 }
 
 
+async function runDirect(command: Arguments, args: string[]) {
+  const {values} = command;
+  const expected = values.expect;
+  if (values.apply && !values.json) {
+    if (expected !== undefined) throw Error('--expect 用于经宿主批准的 JSON 应用');
+    return applyFromTerminal(args.filter(arg => arg !== '--apply'));
+  }
+  if (values.apply && (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected))) {
+    throw Error('JSON 应用需要 --expect 和经宿主批准的预览摘要');
+  }
+  if (!values.apply && expected !== undefined) throw Error('--expect 必须与 --apply 搭配');
+  const exact = {...command,values:{...values,apply:undefined,json:undefined,expect:undefined}};
+  const run = await mutation(exact);
+  const {result,approval} = await preview(args,run);
+  if (!values.apply || !approval) {
+    if (values.json) output(JSON.stringify({...result,planId:approval?.digest}));
+    else printPreview(result);
+    if (result.status === 'blocked') process.exitCode = 1;
+    return;
+  }
+  if (approval.digest !== expected) {
+    process.exitCode = 1;
+    output(JSON.stringify({...result,status:'blocked',code:'STALE_PLAN',reason:'计划状态已变化，请重新预览'}));
+    return;
+  }
+  const lines: string[] = [];
+  try {
+    const details = await applyConfirmed(approval,run,line=>lines.push(line));
+    output(JSON.stringify({schema:1,action:result.action,status:'applied',details,lines}));
+  } catch (error) {
+    process.exitCode = 1;
+    const reason = errorMessage(error);
+    output(JSON.stringify({schema:1,action:result.action,status:'blocked',code:reason.includes('计划状态已变化')?'STALE_PLAN':'APPLY_FAILED',reason,lines}));
+  }
+}
+
 const usage = [
   'sm --version',
   'sm | sm list [--json] | sm check [NAME] [--agent AGENT] [--json] | sm diff NAME --agent AGENT',
   'sm plan <操作及参数> [--json]',
+  'sm adopt NAME --source SOURCE --agent AGENTS [--ref REF] [--baseline-ref COMMIT] [--json]',
+  'sm share NAME --agent AGENTS [--json] (AGENTS 为逗号分隔的 Agent 列表)',
+  'adopt / share: --apply 在终端确认；--apply --expect PLAN_ID --json 用于宿主批准后的执行',
   'sm init --root PATH | sm target AGENT (--path PATH | --scope global|project [--project PATH]) --apply',
   'sm add-source NAME SOURCE --agent AGENT [--ref REF --cli CLI --cli-version VERSION] [--mode shared|copy]',
   'sm install NAME --agent AGENT --apply | sm update NAME --agent AGENT --apply',
@@ -1171,13 +1481,15 @@ const usage = [
 export async function main(args: string[] = process.argv.slice(2)) {
   if (args[0] === 'plan') {
     const exact = args.slice(1).filter(arg => arg !== '--json');
+    if (directActions.has(cliAction(exact[0]))) throw Error('请使用直接的 sm adopt 或 sm share 命令预览');
     const {result} = await preview(exact);
     if (args.includes('--json')) output(JSON.stringify(result));
     else printPreview(result);
     if (result.status === 'blocked') process.exitCode = 1;
     return;
   }
-  const {values,positionals} = parseCommand(args);
+  const command = parseCommand(args);
+  const {values,positionals} = command;
   const [raw,name] = positionals;
   const action = cliAction(raw);
   if (values.help) { output(usage); return; }
@@ -1187,6 +1499,8 @@ export async function main(args: string[] = process.argv.slice(2)) {
     else output(pkg.version);
     return;
   }
+  if (directActions.has(action)) return runDirect(command,args);
+  if (values.source !== undefined || values['baseline-ref'] !== undefined || values.expect !== undefined) throw Error('参数仅用于 adopt 或 share');
   const emit = (data: unknown) => output(JSON.stringify({schema:1,action,data}));
   if (action === 'find' && name) {
     const result = await searchSkills(positionals.slice(1).join(' '));

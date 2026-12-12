@@ -105,6 +105,21 @@ sm update sm --agent claude --apply
 
 终端会显示当前差异并等待确认。核对期间，如果文件、上游版本、所有权或安装目录发生变化，重新运行命令即可查看新的差异。交互菜单使用同一套流程。已登记但尚未安装的 skill，可用 `sm install NAME --agent AGENT --apply` 安装。
 
+## 接管现有 skill 和共享链接
+
+以下直接命令默认预览已选的一批 Agent。
+
+```powershell
+sm adopt NAME --source OWNER/REPO --agent codex,claude --json
+sm share NAME --agent codex,claude --json
+```
+
+`adopt` 校验现有目录的完整文件树，原地登记或改正来源并建立基线。用 `--baseline-ref COMMIT` 核对已安装的历史提交，用 `--ref REF` 指定后续跟踪的版本。CLI 绑定沿用已有记录时也须核实跟踪 ref，或通过 `--cli` 和 `--cli-version` 明确绑定。
+
+`share` 为兼容的已验证安装创建或复用一个共享目录。它核对来源、跟踪 ref、安装提交、CLI 绑定和完整文件树。切换链接前会备份原副本，批次失败时恢复原状态。可用 `sm list --json` 核对来源、跟踪 ref、安装提交、绑定的 CLI 和实际共享路径。
+
+在自己的终端给同一条命令加 `--apply`，可一次确认整批变更。Agent 在宿主批准具体写入命令之后，用相同参数加 `--apply --expect PLAN_ID --json`，其中 `PLAN_ID` 来自预览的 `planId`。宿主须针对实际写入要求批准，并保护管理目录。摘要用于复核已批准的变更。目标、文件、配置或已核实的来源改变时，重新预览。
+
 ## 关联 CLI 的技能
 
 部分 skill 必须与特定 CLI 版本匹配；不能假设 `SKILL.md` 中的版本号就证明两者对应。

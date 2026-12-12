@@ -100,7 +100,23 @@ async function verifyPackage(archive?: string) {
       assert.equal(Object.hasOwn(result, 'receipt'), false);
       await assert.rejects(runCli(['init', '--root', directory, '--apply']), /真实交互式终端/);
       await assert.rejects(access(configHome), { code: 'ENOENT' });
-      console.log(manager + ': packaged CLI uses tar ' + tar.version);
+      const source = path.join(directory, 'source', 'sm-pack-check');
+      const target = path.join(directory, 'codex', 'skills', 'sm-pack-check');
+      const skill = '---\nname: sm-pack-check\ndescription: Isolated packaging fixture\n---\n';
+      for (const folder of [source,target]) {
+        await mkdir(folder,{recursive:true});
+        await writeFile(path.join(folder,'SKILL.md'),skill);
+      }
+      const adopt = ['adopt','sm-pack-check','--source',source,'--agent','codex','--root',directory,'--json'];
+      const proposed = JSON.parse((await runCli(adopt)).stdout);
+      assert.equal(proposed.status,'preview');
+      assert.equal(JSON.parse((await runCli([...adopt,'--apply','--expect',proposed.planId])).stdout).status,'applied');
+      const share = ['share','sm-pack-check','--agent','codex','--root',directory,'--json'];
+      const shared = JSON.parse((await runCli(share)).stdout);
+      assert.equal(shared.status,'preview');
+      assert.equal(JSON.parse((await runCli([...share,'--apply','--expect',shared.planId])).stdout).status,'applied');
+      assert.equal(await realpath(target),await realpath(path.join(directory,'skill-manager','store','sm-pack-check')));
+      console.log(manager + ': packaged CLI uses tar ' + tar.version + ' and verified direct adoption and sharing');
     }
   } finally {
     await rm(scratch, { recursive: true, force: true });

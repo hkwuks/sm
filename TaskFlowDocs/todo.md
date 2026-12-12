@@ -69,3 +69,18 @@
 - Goal: 为 sm 增加 npm 和 pnpm 管理的 CLI 与 skill 联动升级
 - Task: Not promoted.
 - Next action: 先完成 TF-20261212-d78105 的宿主验收，再单独制定方案。核对 npm/pnpm 的包和 bin 映射，已有匹配版本才提示，将 CLI 和 skill 影响加入同一批准计划。
+
+## 为 sm 增加面向 Agent 的直接 adopt 和 share 命令及批量确认
+
+- ID: TF-20261212-2f5f6f
+- Status: in_progress
+- Priority: normal
+- Owner: Unknown
+- Source: 用户确认按 Agent 优先命令设计开始首批任务；接管与共享先交付，既有发布版与 CLI 联动升级为关联工作。
+- Kind: capability
+- Added: 2026-12-12
+- Updated: 2026-12-12
+- Goal: 为 sm 增加面向 Agent 的直接 adopt 和 share 命令及批量确认
+- Task: `TaskFlowDocs/2026-12-12-agent-adopt-share/`
+- Initial files: plan.md=c086bcc2e5fe242a5e69bfa25d35d358feee6ae98e0100332301c17f8ac2b8ca prd.md=06bbc03109414c963a209da17dca0db90a162939e381f05b833ab56759bfaf2a spec.md=06f6f4092f8756227c94370685a1ecbc4182b20d51ffe4062fbf9545415fe013
+- Next action: Complete PRD / Spec / Plan and request approval.
