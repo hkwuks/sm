@@ -1,6 +1,6 @@
 # Plan — 安全复用与 skill 管理
 > Task version: v1
-> Status: in_progress
+> Status: checking
 
 ## Spec Pointers
 - `spec.md`
@@ -120,12 +120,12 @@
 - Dependencies: Steps 1–6。
 - Files: 测试、包与任务记录。
 - Implementation checklist:
-  - [ ] 运行 typecheck、全量测试、npm pack、信息性 npm audit，并在隔离环境安装包运行实际流程。
-  - [ ] 审核现有 npm 版本限制与发布路径，检查未包含用户数据；按 PR 模板准备验证和局限。
+  - [x] 运行 typecheck、全量测试、npm pack、信息性 npm audit，并在隔离环境安装包运行实际流程。
+  - [x] 审核现有 npm 版本限制与发布路径，检查未包含用户数据；按 PR 模板准备验证和局限。
 - Acceptance: AC5、AC6。
 - Verification: Windows 和 Linux CI、隔离包运行、git diff 检查、审计结果。
 - Rollback: 保留 main 和用户备份；不自行更新真实安装。
-- Status: in_progress
+- Status: done
 
 ## Checkpoints
 - Steps 1–2 完成后检查 API 语义和本地修改保护；Steps 3–5 完成后演练共享删除与迁移失败恢复；Step 7 进行包与 CI 验证。
@@ -140,7 +140,7 @@
 - 依赖实验：在独立项目覆盖 tar 至 8.1.7 后审计为 0，真实 tar.gz 安装通过；但将带 overrides 的模拟包安装到另一项目时解析回 tar 7.5.24，故 root overrides 不能证明发布包安全；含 npm-shrinkwrap 的模拟包在消费者中同样解析回 tar 7.5.24。捆绑 tar 8 的实验审计为 0，但 npm ls 报依赖范围不匹配，不能当作完整修复。tar 8 存在上游公开的破坏性 API 变更，需验证消费者实际依赖树。
 
 - 验证：`npm run typecheck`、`npm test`（52 通过）、`npm pack --dry-run`、`git diff --check` 通过；隔离包安装后完成 init、target、add-source、list 和 rm 预览；项目 skill YAML 前置信息有效。首次包测试因测试数据目录未创建而失败，创建后重跑通过。
-- 审计：`npm audit --audit-level=high` 报 2 个高危依赖（skills / tar）；不是本次新增依赖，消费者侧有效修复尚未确认。Linux 验证交由 GitHub CI。
+- 审计：`npm audit --audit-level=high` 报 2 个高危依赖（skills / tar）；不是本次新增依赖，消费者侧有效修复尚未确认。GitHub PR #7 的 Windows 和 Ubuntu 验证均通过；安全作业为信息性，不表示审计无漏洞。
 
 ## Change Log
 - v1：用户确认删除及迁移策略，保留数据和其他 Agent 的独立性。
