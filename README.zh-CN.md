@@ -30,7 +30,7 @@
 
 ```powershell
 npm install -g @hkwuks/sm
-sm init --root 'D:\MySkills'
+sm init --root 'D:\MySkills' --apply
 sm
 ```
 
@@ -85,25 +85,28 @@ sm target codex --path 'D:\NewSkills\codex\skills' --apply
 脚本或明确指定参数时：
 
 ```powershell
-sm add-source <skill名> <来源> --agent codex --mode copy
+sm add-source <skill名> <来源> --agent codex --mode copy --apply
 sm diff <skill名> --agent codex
 sm update <skill名> --agent codex --apply
 sm rm <skill名> --agent codex
 sm rm <skill名> --agent codex --apply
 ```
 
-只有现有内容的完整文件树与来源一致时，登记才会记录基线。共享更新会影响指向该共享内容的所有链接；受影响列表只包括 sm 已登记的引用。sm 不会修改或同步 Vercel 锁文件。删除仅针对指定的已登记 Agent；若其他已配置 Agent 使用同一物理目标，则保留目标路径。最后一个已知共享引用会单独询问是否删除共享内容，默认保留。内容已修改或无法验证时停止删除。
+只有现有内容的完整文件树与来源一致时，登记才会记录基线。共享更新会影响指向该共享内容的所有链接；受影响列表只包括 sm 已登记的引用。sm 不会修改或同步 Vercel 锁文件。删除仅针对所选的已登记 Agent。其他已配置 Agent 使用同一物理目标时保留该路径。最后一个引用移除后，共享内容仍可单独预览和清理。内容已修改或无法验证时停止整批。
 
 ## Agent 和脚本用法
 
-`list`、`targets`、`find`、`detect`、`agents`、`check` 和 `diff` 支持 `--json`。所有写入都能在无交互终端的环境中预览。例如，Agent 可以用第一条命令预览更新。你在自己的终端运行第二条确认：
+写入命令默认预览。加 `--json` 可读取目标、状态和预览摘要。安装、更新和删除可用逗号分隔多个 Agent。
 
 ```powershell
-sm plan update sm --agent claude --json
-sm update sm --agent claude --apply
+sm install NAME --source OWNER/REPO --agent codex,claude --json
+sm update NAME --agent codex,claude --json
+sm rm NAME --agent codex,claude --json
 ```
 
-终端会显示当前差异并等待确认。核对期间，如果文件、上游版本、所有权或安装目录发生变化，重新运行命令即可查看新的差异。交互菜单使用同一套流程。已登记但尚未安装的 skill，可用 `sm install NAME --agent AGENT --apply` 安装。
+`install --source` 一次完成来源登记和文件安装。安装已登记的 skill 时省略 `--source`。需要单独登记时使用 `add-source`。
+
+宿主批准写入后，沿用预览的参数，加上 `--apply --expect PLAN_ID --json`，其中 `PLAN_ID` 取自 `planId`。在终端里可以加 `--apply`，查看差异并确认整批。目标、上游版本、安装文件或所有权变化时，重新预览。共享文件需单独用 `sm purge DIRECTORY` 预览并确认。
 
 ## 接管现有 skill 和共享链接
 
@@ -129,7 +132,7 @@ sm share NAME --agent codex,claude --json
 - 其他在 frontmatter 的 `metadata.requires.bins` 中声明 CLI 的 skill，需要提供已核实的 CLI 名称、完整版本及匹配的上游 Git ref。sm 在登记、检查和更新时检查已安装 CLI 版本；通用更新流程暂不支持声明多个 CLI。
 
 ```powershell
-sm add-source <skill名> <来源> --agent codex --ref <git-ref> --cli <cli名称> --cli-version <完整版本>
+sm add-source <skill名> <来源> --agent codex --ref <git-ref> --cli <cli名称> --cli-version <完整版本> --apply
 ```
 
 CLI 与 ref 的对应关系必须来自上游文档或维护者；sm 不会自行推断。仅在正文提及的 CLI 依赖无法自动识别。sm 不会安装或更新 CLI。
@@ -139,16 +142,14 @@ CLI 与 ref 的对应关系必须来自上游文档或维护者；sm 不会自�
 
 ## 数据保护与恢复
 
-sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写入，写入失败时会尝试恢复旧目录。删除和迁移会将原清单、路径、链接目标和目录内容备份到 `skill-manager/backups/`，其中可能包含私人数据。进程崩溃或断电可能留下 `.skillmgr-old-*`、`.skillmgr-new-*`、`.sm-old-*`、`.sm-new-*`、`.sm-rm-*`、`.sm-move-*` 或 `.skillmgr-lock`：先确认没有操作运行，再检查备份与保留路径并决定如何恢复。系统目录、插件缓存和未登记的 skill 不会被自动接管。不要把来源凭据写入 URL。
+sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写入，写入失败时会尝试恢复旧目录。批量变更和迁移会将原清单、路径、链接目标和目录内容备份到 `skill-manager/backups/`，其中可能包含私人数据。进程崩溃或断电可能留下 `.skillmgr-old-*`、`.skillmgr-new-*`、`.sm-old-*`、`.sm-new-*`、`.sm-rm-*`、`.sm-move-*`、`.sm-batch-*` 或 `.skillmgr-lock`：先确认没有操作运行，再检查备份与保留路径并决定如何恢复。系统目录、插件缓存和未登记的 skill 不会被自动接管。不要把来源凭据写入 URL。
 
 ## Agent skill
 
-仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。配置好 sm 状态根目录和 Codex 目标目录后，可以登记并预览，再确认安装：
+仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。配置好 sm 状态根目录和 Codex 目标目录后，可以预览并确认安装。
 
 ```sh
-sm add-source sm hkwuks/sm --agent codex
-sm diff sm --agent codex
-sm install sm --agent codex --apply
+sm install sm --source hkwuks/sm --agent codex --apply
 ```
 
 将 `codex` 替换为已配置的目标 Agent。该 skill 在仓库中维护，不包含在 npm 包中。

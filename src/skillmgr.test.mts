@@ -1,4 +1,4 @@
-import { adopt, applyInteractive, remove as removeSkill, saveManifest, share } from './skillmgr.mjs';
+import { adopt, applyInteractive, manageBatch, remove as removeSkill, saveManifest, share } from './skillmgr.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -508,9 +508,12 @@ test('non-interactive CLI plans every management action without granting writes'
   const configHome = path.join(root,'user-config');
   const env = {...process.env,SKILLMGR_CONFIG_HOME:configHome};
   const call = (args: string[]) => exec(process.execPath,[bin,...args],{env});
-  const plan = async (args: string[]) => JSON.parse((await call(['plan',...args,'--root',root,'--json'])).stdout);
+  const plan = async (args: string[]) => JSON.parse((await call([...args,'--root',root,'--json'])).stdout);
   const file = path.join(configHome,'skillmgr','config.json');
-  assert.equal((await plan(['init'])).status,'preview');
+  const initPreview = await plan(['init']);
+  assert.equal(initPreview.status,'preview');
+  assert.match(initPreview.planId,/^[0-9a-f]{64}$/);
+  await assert.rejects(call(['plan','init','--root',root,'--json']));
   const targetPreview = await plan(['target','edge','--path',path.join(root,'edge')]);
   assert.equal(targetPreview.status,'preview');
   assert.ok(targetPreview.lines.some((line: string) => line.startsWith('将配置 edge:')));
@@ -518,9 +521,11 @@ test('non-interactive CLI plans every management action without granting writes'
   assert.equal((await plan(['add-source','demo',source,'--agent','codex'])).status,'preview');
   await assert.rejects(fs.stat(file),{code:'ENOENT'});
   assert.deepEqual((await readManifest(root)).entries,{});
-  await assert.rejects(call(['init','--root',root]),/真实交互式终端/);
+  await assert.rejects(call(['init','--root',root,'--apply']),/真实交互式终端/);
+  assert.equal(JSON.parse((await call(['init','--root',root,'--json','--apply','--expect',initPreview.planId])).stdout).status,'applied');
+  assert.equal(JSON.parse(await fs.readFile(file,'utf8')).root,root);
   await assert.rejects(call(['target','edge','--path',path.join(root,'edge'),'--root',root,'--apply']),/真实交互式终端/);
-  await assert.rejects(call(['add-source','demo',source,'--agent','codex','--root',root]),/真实交互式终端/);
+  await assert.rejects(call(['add-source','demo',source,'--agent','codex','--root',root,'--apply']),/真实交互式终端/);
   await register(root,'codex','demo',source,{mode:'shared'},fetch);
   const entry = (await readManifest(root)).entries.codex.demo;
   const snapshots = JSON.stringify(await readManifest(root));
@@ -569,9 +574,9 @@ test('last shared removal and cleanup are separately approved and revalidated', 
   await run(['add-source','demo',source,'--agent','codex'],async()=> 'yes');
   await run(['install','demo','--agent','codex'],async()=> 'yes');
   const store=path.join(root,'skill-manager','store','demo');
-  const decisions=['yes','no'];
-  await run(['rm','demo','--agent','codex'],async()=> decisions.shift()!);
-  assert.equal(decisions.length,0);
+  let prompts=0;
+  await run(['rm','demo','--agent','codex'],async()=> { prompts++; return 'yes'; });
+  assert.equal(prompts,1);
   assert.equal((await readManifest(root)).entries.codex.demo,undefined);
   assert.ok(await fs.stat(store));
   await assert.rejects(run(['purge','demo'],async()=>{
@@ -580,6 +585,8 @@ test('last shared removal and cleanup are separately approved and revalidated', 
   }),/仍有登记引用|计划状态已变化/);
   assert.ok(await fs.stat(store));
   await run(['rm','demo','--agent','claude'],async()=> 'yes');
+  assert.ok(await fs.stat(store));
+  await run(['purge','demo'],async()=> 'yes');
   await assert.rejects(fs.stat(store),{code:'ENOENT'});
 });
 
@@ -659,6 +666,66 @@ test('batch sharing rolls back all copied targets and reuses the verified shared
   await share(root,'demo',names,{log:()=>{}});
   assert.equal(await fs.realpath(dest('dsh')),dirs[0]);
   assert.equal((await share(root,'demo',names,{log:()=>{}})).backup,undefined);
+});
+
+test('batch rollback restores originals and manifest after a persisted save reports failure', async t => {
+  const {root,source,dest,fetch} = await fixture(t);
+  const name='demo', selected=['codex','claude'];
+  const manifest=path.join(root,'skill-manager','manifest.json');
+  const save=async (...args:Parameters<typeof saveManifest>)=>{
+    await saveManifest(...args);
+    throw Error('injected persisted save failure');
+  };
+  const options={source,mode:'copy' as const,apply:true,fetch,log:()=>{}};
+  await assert.rejects(manageBatch(root,'install',name,selected,{...options,save}),/injected persisted save failure/);
+  await assert.rejects(fs.lstat(manifest),{code:'ENOENT'});
+  for (const agent of selected) await assert.rejects(fs.lstat(dest(agent)),{code:'ENOENT'});
+  await manageBatch(root,'install',name,selected,options);
+  const before=await fs.readFile(manifest,'utf8');
+  const original=await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8');
+  await fs.appendFile(path.join(source,'SKILL.md'),'next');
+  await assert.rejects(manageBatch(root,'update',name,selected,{apply:true,fetch,save,log:()=>{}}),/injected persisted save failure/);
+  assert.equal(await fs.readFile(manifest,'utf8'),before);
+  for (const agent of selected) assert.equal(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),original);
+  await assert.rejects(manageBatch(root,'remove',name,selected,{apply:true,fetch,save,log:()=>{}}),/injected persisted save failure/);
+  assert.equal(await fs.readFile(manifest,'utf8'),before);
+  for (const agent of selected) assert.equal(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),original);
+});
+
+test('multi-agent install, update and remove use a single preview and retain unselected references', async t => {
+  const {root,source,dest} = await fixture(t);
+  const exec = promisify(execFile);
+  const bin = fileURLToPath(new URL('./skillmgr.mjs',import.meta.url));
+  const run = async (args: string[]) => JSON.parse((await exec(process.execPath,[bin,...args,'--root',root,'--json'])).stdout);
+  const apply = async (args: string[]) => {
+    const plan = await run(args);
+    assert.equal(plan.status,'preview');
+    assert.equal((await run([...args,'--apply','--expect',plan.planId])).status,'applied');
+  };
+  const install = ['install','demo','--source',source,'--agent','codex,claude'];
+  await fs.mkdir(dest('claude'));
+  await fs.writeFile(path.join(dest('claude'),'SKILL.md'),'local');
+  await assert.rejects(run(install));
+  assert.deepEqual((await readManifest(root)).entries,{});
+  await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});
+  await fs.rm(dest('claude'),{recursive:true});
+  await apply(install);
+  assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));
+  await apply(['install','demo','--source',source,'--agent','dsh']);
+  const shared=await fs.realpath(dest('dsh'));
+  await fs.appendFile(path.join(source,'SKILL.md'),'next');
+  const updateArgs=['update','demo','--agent','codex,claude'];
+  const updatePlan=await run(updateArgs);
+  assert.ok(updatePlan.details.affected.includes('dsh'));
+  assert.deepEqual(updatePlan.details.changes,[{path:shared,from:'directory',to:'directory'}]);
+  await apply(updateArgs);
+  assert.match(await fs.readFile(path.join(shared,'SKILL.md'),'utf8'),/next/);
+  const removeArgs=['rm','demo','--agent','codex,claude'];
+  await apply(removeArgs);
+  assert.ok((await readManifest(root)).entries.dsh.demo);
+  assert.equal(await fs.realpath(dest('dsh')),shared);
+  await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});
+  await assert.rejects(fs.lstat(dest('claude')),{code:'ENOENT'});
 });
 
 test('direct batch CLI binds the headless apply to the preview and refuses stale state', async t => {
