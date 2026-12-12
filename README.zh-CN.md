@@ -36,6 +36,9 @@ sm
 
 其他系统请使用绝对路径。如果 PowerShell 禁止执行脚本，可以使用 `sm.cmd` 或 `skillmgr.cmd`。安装后的 `sm`、`sk` 和 `skillmgr` 使用同一套命令。
 
+> [!NOTE]
+> npm 已发布的 `0.0.1` 使用旧版共享目录布局，无法管理新的可读布局。不要在没有经过验证的迁移和备份前用该版本覆盖较新的开发安装。
+
 `init` 只记录状态根目录，不修改 skill。Windows 配置保存在 `%APPDATA%\skillmgr\config.json`；已有不同配置时不会覆盖。可以用 `SKILLMGR_ROOT` 或 `--root` 临时指定目录，后者优先。
 
 ## 工作方式
@@ -56,6 +59,9 @@ sm
 sm target codex --path 'D:\MySkills\codex\skills'
 sm target claude --scope global
 sm target codex --scope project --project 'D:\MyProject'
+# 已有受管理 skill 时，先预览，再确认备份并迁移
+sm target codex --path 'D:\NewSkills\codex\skills'
+sm target codex --path 'D:\NewSkills\codex\skills' --apply
 ```
 
 默认路径由已安装的 Vercel `skills` API 提供，运行 `sm agents` 查看支持的 ID。若目标路径包含符号链接或 Windows junction，sm 会记录其解析路径；目标发生变化时停止操作。
@@ -72,6 +78,9 @@ sm target codex --scope project --project 'D:\MyProject'
 | `sm up` | 选择 skill、预览并确认更新 |
 | `sm targets` | 查看 Agent 目录及重合情况 |
 | `sm agents` | 列出 Vercel `skills` 支持的 Agent ID |
+| `sm detect` | 使用 `skills` API 检测已安装 Agent |
+| `sm find <关键词>` | 使用 `skills` API 搜索 skills.sh |
+| `sm rm <skill名> --agent <Agent>` | 预览从单个 Agent 删除 |
 
 脚本或明确指定参数时：
 
@@ -79,9 +88,11 @@ sm target codex --scope project --project 'D:\MyProject'
 sm add-source <skill名> <来源> --agent codex --mode copy
 sm diff <skill名> --agent codex
 sm update <skill名> --agent codex --apply
+sm rm <skill名> --agent codex
+sm rm <skill名> --agent codex --apply
 ```
 
-只有现有内容的完整文件树与来源一致时，登记才会记录基线。共享更新会影响指向该共享内容的所有链接；受影响列表只包括 sm 已登记的引用。sm 不会修改或同步 Vercel 锁文件。
+只有现有内容的完整文件树与来源一致时，登记才会记录基线。共享更新会影响指向该共享内容的所有链接；受影响列表只包括 sm 已登记的引用。sm 不会修改或同步 Vercel 锁文件。删除仅针对指定的已登记 Agent；若其他已配置 Agent 使用同一物理目标，则保留目标路径。最后一个已知共享引用会单独询问是否删除共享内容，默认保留。内容已修改或无法验证时停止删除。
 
 ## 关联 CLI 的技能
 
@@ -102,7 +113,7 @@ CLI 与 ref 的对应关系必须来自上游文档或维护者；sm 不会自�
 
 ## 数据保护与恢复
 
-sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写入，写入失败时会尝试恢复旧目录。进程崩溃或断电可能留下 `.skillmgr-old-*`、`.skillmgr-new-*` 或 `.skillmgr-lock`：先确认没有操作运行，再检查并恢复旧目录，然后再清理。系统目录、插件缓存和未登记的 skill 不会被自动接管。不要把来源凭据写入 URL。
+sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写入，写入失败时会尝试恢复旧目录。删除和迁移会将原清单、路径、链接目标和目录内容备份到 `skill-manager/backups/`，其中可能包含私人数据。进程崩溃或断电可能留下 `.skillmgr-old-*`、`.skillmgr-new-*`、`.sm-old-*`、`.sm-new-*`、`.sm-rm-*`、`.sm-move-*` 或 `.skillmgr-lock`：先确认没有操作运行，再检查备份与保留路径并决定如何恢复。系统目录、插件缓存和未登记的 skill 不会被自动接管。不要把来源凭据写入 URL。
 
 ## Agent skill
 

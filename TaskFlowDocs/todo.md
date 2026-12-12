@@ -39,3 +39,11 @@
 - Goal: 为 sm 项目创建并分发 agent skill
 - Task: `TaskFlowDocs/achieved/2026-12-11-sm-skill/`
 - Next action: None — completed and archived.
+
+## 提高 skills API 复用，修复管理问题并增加安全删除
+
+- ID: TF-20261212-941d37
+- Status: done
+- Goal: 提高 skills API 复用，修复管理问题并增加安全删除
+- Task: `TaskFlowDocs/achieved/2026-12-12-skill-management/`
+- Next action: None — completed and archived.

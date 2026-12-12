@@ -36,6 +36,9 @@ sm
 
 On Windows, use a path such as `D:\MySkills` for `--root`. If PowerShell blocks scripts, run `sm.cmd` or `skillmgr.cmd`. The three installed commands, `sm`, `sk`, and `skillmgr`, share the same interface.
 
+> [!NOTE]
+> The published npm version `0.0.1` uses the old shared-store layout and cannot manage the newer readable layout. Do not replace a newer development installation with that version without a verified migration and backup.
+
 `init` records the state root without changing skills. The configuration is stored under `%APPDATA%\skillmgr\config.json` on Windows. An existing different configuration is not overwritten. Use `SKILLMGR_ROOT` or `--root` for a temporary override; `--root` takes precedence.
 
 ## How it works
@@ -56,6 +59,9 @@ Choose targets from the menu or configure them directly. The manifest and shared
 sm target codex --path /absolute/path/to/codex/skills
 sm target claude --scope global
 sm target codex --scope project --project /absolute/path/to/project
+# Existing managed skills: preview first, then confirm a backed-up migration
+sm target codex --path /new/path/to/codex/skills
+sm target codex --path /new/path/to/codex/skills --apply
 ```
 
 Default paths come from the installed Vercel `skills` API. Run `sm agents` to list supported IDs. For a target with a symlink or Windows junction, sm records its resolved path and stops if that destination changes.
@@ -72,6 +78,9 @@ Default paths come from the installed Vercel `skills` API. Run `sm agents` to li
 | `sm up` | Choose a skill, preview, and confirm an update |
 | `sm targets` | Show configured agent targets and overlaps |
 | `sm agents` | List agent IDs supported by Vercel `skills` |
+| `sm detect` | Detect installed agents using the `skills` API |
+| `sm find <query>` | Search skills.sh using the `skills` API |
+| `sm rm <skill> --agent <agent>` | Preview removal from one agent |
 
 For scripting or explicit selection:
 
@@ -79,9 +88,11 @@ For scripting or explicit selection:
 sm add-source <skill> <source> --agent codex --mode copy
 sm diff <skill> --agent codex
 sm update <skill> --agent codex --apply
+sm rm <skill> --agent codex
+sm rm <skill> --agent codex --apply
 ```
 
-A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm.
+A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm. Removal is limited to the selected registered agent; if it shares the exact target directory with another configured agent, that path is retained. The last known shared reference has a separate prompt to remove the shared content, which defaults to retaining it. Modified or unverifiable content stops removal.
 
 ## Skills tied to a CLI
 
@@ -102,7 +113,7 @@ The CLI-to-ref relationship must come from upstream documentation or the maintai
 
 ## Data protection and recovery
 
-sm does not traverse symlinks or junctions inside a skill. A directory lock prevents concurrent writes, and failed writes attempt to restore the old directory. A crash or power loss may leave `.skillmgr-old-*`, `.skillmgr-new-*`, or `.skillmgr-lock`: first ensure no operation is running, then inspect and restore the old directory before removing anything. System directories, plugin caches, and unregistered skills are not automatically taken over. Do not put source credentials in URLs.
+sm does not traverse symlinks or junctions inside a skill. A directory lock prevents concurrent writes, and failed writes attempt to restore the old directory. Removal and migration save the manifest, original paths, link targets and directory contents under `skill-manager/backups/`; these backups can contain private data. A crash or power loss may leave `.skillmgr-old-*`, `.skillmgr-new-*`, `.sm-old-*`, `.sm-new-*`, `.sm-rm-*`, `.sm-move-*`, or `.skillmgr-lock`: first ensure no operation is running, then inspect the backup and retained paths before recovering anything. System directories, plugin caches, and unregistered skills are not automatically taken over. Do not put source credentials in URLs.
 
 ## Agent skill
 
