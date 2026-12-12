@@ -1,6 +1,6 @@
 # Plan — Agent 批量接管与共享
 > Task version: v1
-> Status: checking
+> Status: completed
 
 ## Spec Pointers
 
@@ -31,7 +31,7 @@
 
 ## Preconditions
 
-- Todo TF-20261212-2f5f6f，分支 feature/agent-adopt-share，关联工作树 C:/Users/hk/.codex/worktrees/sm-agent-adopt-share/sm，基线 12344a5。
+- Todo TF-20261212-2f5f6f，分支 feature/agent-adopt-share，基线 12344a5。
 - v1 获批后实施。真实用户技能和 WSL 机器与本机夹具隔离。
 
 ## Plan Review
@@ -104,6 +104,10 @@
 - npm 和 pnpm 隔离安装实际成品包均验证了 adopt/share 的无 TTY JSON 执行和实际链接；包内 tar 均为 8.1.7。审计报告 0 个漏洞。
 - Windows ConPTY 隔离夹具分别模拟一次 no 和一次 yes。拒绝后两份副本原样保留；批准后两个目标均指向同一共享目录，临时夹具已清理。
 - 本轮验收命令协议及终端交互；具体宿主配置的真人审批路由与目标机 WSL 留待独立复验。验证范围为独立工作树和测试夹具。
+- 2026-12-13，用户确认 Windows Codex 可采用宿主自动审查验收。以编译后的 CLI 在独立临时目录执行 `sm adopt demo --source <fixture> --agent codex,claude --json` 和 `sm share demo --agent codex,claude --json`，同参数加 `--apply --expect <planId>` 的写入命令由 Codex 自动审查放行。
+- 接管登记了两个目标的来源，原有文件和存放方式保持完整。给共享命令传入另一项预览的摘要时，命令返回退出码 1 和 `STALE_PLAN`，清单与副本内容一致，没有生成共享目录或共享备份。正确摘要应用后，两个 Windows Junction 指向同一目录，两个原副本有内容一致的备份。测试目录已清理。此次证明自动审查放行与 sm 摘要拒绝，原生真人审批和 WSL 未在本轮验证。
+
+- 2026-12-13 合并前复核通过，覆盖工作树差异、严格 TypeScript、58 项测试、npm 和 pnpm 成品安装及依赖审计（0 项发现）。用户确认首批交付、任务归档和草稿 PR。
 
 ## Change Log
 

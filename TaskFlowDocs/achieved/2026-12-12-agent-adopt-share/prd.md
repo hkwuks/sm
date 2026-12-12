@@ -1,6 +1,6 @@
 # PRD — Agent 批量接管与共享
 > Task version: v1
-> Status: checking
+> Status: completed
 
 ## Goal
 
