@@ -24,6 +24,13 @@ The last shared reference and the shared files are separate actions. Default to 
 
 Shared mode is the default. It stores one copy for compatible registrations and links agents to it; an update can affect several agents. The displayed affected agents are registered references, not necessarily every external link. Use `--mode copy` when the user needs an independent copy. Agents pointed at the same physical directory cannot keep separate versions there.
 
+## Adopt or share existing installations
+
+- Use `sm adopt NAME --source OWNER/REPO --agent AGENTS --json` to verify the complete installed tree before recording its source and baseline. Use `--baseline-ref COMMIT` for a verified historical snapshot and `--ref REF` for tracking. Keep the user's current installation when the expected source or snapshot is uncertain.
+- Use `sm share NAME --agent AGENTS --json` to preview a batch of compatible links. Give the exact affected agents and shared directory. A conflicting source, version, ownership, or installed tree blocks the batch.
+- In hosts that require approval for the exact write, obtain that approval once and repeat the same command with `--apply --expect PLAN_ID --json` using the preview's `planId`. Keep the managed directories protected by the host's permission policy. When host approval is unavailable, report the preview or give the exact command for the user's own terminal. A terminal user can add `--apply` and confirm the batch there.
+- From `sm list --json`, verify the recorded source, tracking ref, installed commit, CLI binding, and actual shared path after success.
+
 ## Preserve ownership and local changes
 
 - Do not bypass an unknown baseline, local changes, a changed link target, a shared-store conflict, or a Vercel `skills` lock. Explain the conflict and let the user choose how to proceed.

@@ -105,6 +105,21 @@ sm update sm --agent claude --apply
 
 The terminal command shows the current diff and waits for confirmation. If files, the source revision, ownership, or the target change while you review, run the command again for a fresh preview. The interactive menu uses the same workflow. To install a registered skill, use `sm install NAME --agent AGENT --apply`.
 
+## Adopt and share existing skills
+
+Use the direct commands to manage skills you already have. Each command previews the full Agent selection by default.
+
+```sh
+sm adopt NAME --source OWNER/REPO --agent codex,claude --json
+sm share NAME --agent codex,claude --json
+```
+
+`adopt` verifies the full local file tree against the source, then records or corrects its baseline while keeping the installed files in place. Pass `--baseline-ref COMMIT` to verify an older installed revision and `--ref REF` to set the revision to track. An existing CLI binding can be carried forward with a verified ref, or set explicitly with `--cli` and `--cli-version`.
+
+`share` uses compatible, verified installations to create or reuse one shared directory. Compatibility covers the source, tracking ref, installed revision, CLI binding, and complete file tree. sm backs up the affected copies before switching their links and rolls back a failed batch. Use `sm list --json` to verify sources, refs, commits, bound CLIs, and the shared paths.
+
+Run the same command with `--apply` in your own terminal to confirm the entire batch once. After the host has approved the exact write command, an agent can repeat the same arguments with `--apply --expect PLAN_ID --json`, using the `planId` from the preview. Configure the host to require approval for the write and to protect the managed directories. The digest binds the approved proposal to the actual state. If the target, content, configuration, or verified source changes, request a fresh preview.
+
 ## Skills tied to a CLI
 
 Some skills must match a specific CLI version. Do not assume a version in `SKILL.md` proves that relationship.
