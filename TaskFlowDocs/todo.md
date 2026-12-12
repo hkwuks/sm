@@ -27,16 +27,10 @@
 ## 修复 skills 上游 tar 依赖漏洞并验证正式安装包
 
 - ID: TF-20261211-7c0232
-- Status: inbox
-- Priority: normal
-- Owner: Unknown
-- Source: user requested separate follow-up
-- Kind: defect
-- Added: 2026-12-11
-- Updated: 2026-12-11
+- Status: done
 - Goal: 修复 skills 上游 tar 依赖漏洞并验证正式安装包
-- Task: Not promoted.
-- Next action: Clarify and promote when ready.
+- Task: `TaskFlowDocs/achieved/2026-12-12-tar-8/`
+- Next action: None — completed and archived.
 
 ## 为 sm 项目创建并分发 agent skill
 
@@ -60,3 +54,4 @@
 - Task: `TaskFlowDocs/2026-12-12-skill-management/`
 - Initial files: plan.md=2cca88c8079fdcb1bfcfb7b7dee94f17f14ed6c5aa90718e70934a63218242b6 prd.md=a3f2c521ddf287fa33d4406c4d72b76ddda3ecc84b003f23921580b92da7fb70 spec.md=3e596482d6dc2b96b762a616d2af376244c4cc44dfe57e1d42e36191e51b38b7
 - Next action: Complete PRD / Spec / Plan and request approval.
+

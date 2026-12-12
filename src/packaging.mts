@@ -1,0 +1,100 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const root = await realpath(fileURLToPath(new URL('../', import.meta.url)));
+const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+const expectedTar: string = manifest.overrides.skills.tar;
+const exec = promisify(execFile);
+
+function installedPackages(from: string) {
+  const skillsFile = createRequire(from).resolve('skills/package.json');
+  const skillsRequire = createRequire(skillsFile);
+  return { skillsFile, tarFile: skillsRequire.resolve('tar/package.json') };
+}
+
+async function prepareBundle() {
+  const { skillsFile, tarFile } = installedPackages(path.join(root, 'package.json'));
+  const expectedSkills = path.join('node_modules', 'skills', 'package.json');
+  if (path.relative(root, await realpath(skillsFile)) !== expectedSkills) {
+    throw new Error('Expected a local npm installation of skills. Run npm ci before packing.');
+  }
+  const skills = JSON.parse(await readFile(skillsFile, 'utf8'));
+  const tar = JSON.parse(await readFile(tarFile, 'utf8'));
+  if (skills.version !== manifest.dependencies.skills || tar.version !== expectedTar) {
+    throw new Error('Unexpected skills or tar version. Run npm ci before packing.');
+  }
+  if (skills.dependencies.tar === expectedTar) return;
+  if (skills.dependencies.tar !== '^7.5.22') throw new Error('Unexpected upstream tar range. Review the bundle patch.');
+
+  // Upstream #2965 changes the tar range without changing the skills runtime.
+  // Remove this patch and the bundle once a fixed upstream package is adopted.
+  skills.dependencies.tar = expectedTar;
+  const pending = skillsFile + '.sm-' + randomUUID();
+  try {
+    await writeFile(pending, JSON.stringify(skills, null, 2) + '\n', { flag: 'wx' });
+    await rename(pending, skillsFile);
+  } finally {
+    await rm(pending, { force: true });
+  }
+}
+
+function assertInside(directory: string, file: string) {
+  const relative = path.relative(directory, file);
+  if (!relative || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') {
+    throw new Error('Package resolved outside the isolated consumer: ' + file);
+  }
+}
+
+async function verifyPackage(archive?: string) {
+  const npmCli = process.env.npm_execpath;
+  if (!npmCli) throw new Error('Run this check via npm run verify:package.');
+  const temp = path.join(root, '.tmp');
+  await mkdir(temp, { recursive: true });
+  if (path.relative(root, await realpath(temp)) !== '.tmp') throw new Error('Unexpected package verification directory.');
+  const scratch = await mkdtemp(path.join(temp, 'verify-package-'));
+  try {
+    const env = { ...process.env, npm_config_cache: path.join(scratch, 'npm-cache') };
+    const npm = (args: string[], cwd: string) => exec(process.execPath, [npmCli, ...args], { cwd, env });
+    const packed = archive
+      ? path.resolve(archive)
+      : path.join(scratch, (await npm(['pack', '--silent', '--pack-destination', scratch], root)).stdout.trim());
+    for (const manager of ['npm', 'pnpm']) {
+      const directory = path.join(scratch, manager);
+      await mkdir(directory);
+      await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: 'sm-package-check', private: true }));
+      const args = manager === 'npm'
+        ? ['install', packed, '--ignore-scripts', '--no-audit', '--no-fund']
+        : ['exec', '--yes', '--package=pnpm@12.16.1', '--', 'pnpm', 'add', packed, '--ignore-scripts', '--store-dir', path.join(scratch, 'pnpm-store')];
+      await npm(args, directory);
+      const cli = path.join(directory, 'node_modules', '@hkwuks', 'sm', 'dist', 'skillmgr.mjs');
+      const { skillsFile, tarFile } = installedPackages(cli);
+      assertInside(directory, await realpath(skillsFile));
+      assertInside(directory, await realpath(tarFile));
+      const skills = JSON.parse(await readFile(skillsFile, 'utf8'));
+      const tar = JSON.parse(await readFile(tarFile, 'utf8'));
+      if (tar.version !== expectedTar || skills.dependencies.tar !== expectedTar) {
+        throw new Error(manager + ' installed tar ' + tar.version + ' (skills declares ' + skills.dependencies.tar + '), expected ' + expectedTar);
+      }
+      await exec(process.execPath, [cli, '--help'], { cwd: directory, env });
+      console.log(manager + ': packaged CLI uses tar ' + tar.version);
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+switch (process.argv[2]) {
+  case 'prepare':
+    await prepareBundle();
+    break;
+  case 'verify':
+    await verifyPackage(process.argv[3]);
+    break;
+  default:
+    throw new Error('Expected prepare or verify.');
+}

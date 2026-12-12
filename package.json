@@ -14,7 +14,8 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test dist/skillmgr.test.mjs dist/targets.test.mjs",
-    "prepack": "npm run build"
+    "prepack": "npm run build && node dist/packaging.mjs prepare",
+    "verify:package": "node src/packaging.mts verify"
   },
   "dependencies": {
     "diff": "8.0.3",
@@ -43,5 +44,13 @@
   "publishConfig": {
     "access": "public",
     "provenance": false
-  }
+  },
+  "overrides": {
+    "skills": {
+      "tar": "8.1.7"
+    }
+  },
+  "bundleDependencies": [
+    "skills"
+  ]
 }

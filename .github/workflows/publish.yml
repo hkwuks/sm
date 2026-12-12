@@ -30,7 +30,13 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - run: npm publish --access public
+      - name: Pack and verify the release
+        run: |
+          package="$(npm pack --silent --pack-destination "$RUNNER_TEMP")"
+          archive="$RUNNER_TEMP/$package"
+          npm run verify:package -- "$archive"
+          echo "SM_RELEASE_ARCHIVE=$archive" >> "$GITHUB_ENV"
+      - run: npm publish "$SM_RELEASE_ARCHIVE" --access public --ignore-scripts
 
   security:
     name: Security audit (informational)
