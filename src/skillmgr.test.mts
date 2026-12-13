@@ -1,4 +1,4 @@
-import { adopt, applyInteractive, manageBatch, mapCli, remove as removeSkill, saveManifest, share } from './skillmgr.mjs';
+import { adopt, applyInteractive, manageBatch, mapCli, remove as removeSkill, saveManifest, share, syncCliGroup } from './skillmgr.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -895,4 +895,112 @@ test('direct batch CLI binds the headless apply to the preview and refuses stale
   assert.equal(entry.mode,'shared');
   assert.equal(entry.sharedPath,await fs.realpath(dest('codex')));
   assert.equal(entry.source,source);
+});
+
+
+test('explicit CLI takeover preserves local changes, shares identical copies and blocks destructive updates', async t => {
+  const {root,source,fetch}=await fixture(t);
+  for (const agent of ['codex','claude']) {
+    const dest=path.join(root,agent,'skills','lark-doc');
+    await fs.cp(source,dest,{recursive:true});
+    await fs.writeFile(path.join(dest,'local.txt'),'user content');
+  }
+  const before=await snapshot(path.join(root,'codex','skills','lark-doc'));
+  const opts={fetch,log:()=>{},apply:true,ref:'v1.0.0',cli:'lark-cli',cliVersion:'1.0.0',getVersion:async()=> 'lark-cli 1.0.0'};
+  await assert.rejects(adopt(root,'lark-doc',['codex','claude'],'upstream',opts),/其他 CLI 管理/);
+  await assert.rejects(adopt(root,'lark-doc',['codex','claude'],'upstream',{...opts,takeover:true}),/上游基线不一致/);
+  assert.equal((await readManifest(root)).entries.codex,undefined);
+  await adopt(root,'lark-doc',['codex','claude'],'upstream',{...opts,takeover:true,preserveLocal:true});
+  const entry=(await readManifest(root)).entries.codex['lark-doc'];
+  assert.equal(entry.cliTakeover,true);
+  assert.equal(entry.localChanges,true);
+  assert.deepEqual(entry.baseline,before);
+  assert.deepEqual(entry.upstreamBaseline,await snapshot(source));
+  await share(root,'lark-doc',['codex','claude'],opts);
+  const codex=path.join(root,'codex','skills','lark-doc');
+  const claude=path.join(root,'claude','skills','lark-doc');
+  assert.equal(await fs.realpath(codex),await fs.realpath(claude));
+  assert.deepEqual(await snapshot(await fs.realpath(codex)),before);
+  await assert.rejects(update(root,'codex','lark-doc',{...opts}),/本地差异尚未解决/);
+  await assert.rejects(removeSkill(root,'codex','lark-doc',opts),/本地差异尚未解决/);
+  const rows: Array<{agent:string;name?:string;status:string;detail?:string}>=[];
+  await list(root,await readManifest(root),()=>{},row=>rows.push(row));
+  assert.ok(rows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='installed' && row.detail?.includes('本地差异')));
+  const preview=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,apply:false,replaceLocal:true});
+  assert.equal(preview.changes.length,1);
+  assert.deepEqual(await snapshot(await fs.realpath(codex)),before);
+  const applied=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,replaceLocal:true});
+  assert.ok('backup' in applied);
+  const backup=applied.backup;
+  const records=JSON.parse(await fs.readFile(path.join(backup,'paths.json'),'utf8'));
+  const saved=records.find((item:{path:string})=>item.path.endsWith(path.join('store','lark-doc')));
+  assert.ok(saved);
+  assert.deepEqual(await snapshot(path.join(backup,saved.copy)),before);
+  assert.deepEqual(await snapshot(await fs.realpath(codex)),await snapshot(source));
+  const after=await readManifest(root);
+  assert.equal(after.entries.codex['lark-doc'].localChanges,undefined);
+  assert.equal(after.entries.claude['lark-doc'].localChanges,undefined);
+  await fs.writeFile(path.join(await fs.realpath(codex),'external.txt'),'changed by CLI');
+  const changedRows: Array<{agent:string;name?:string;status:string;detail?:string}>=[];
+  await list(root,await readManifest(root),()=>{},row=>changedRows.push(row));
+  assert.ok(changedRows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='modified'));
+  await assert.rejects(manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,replaceLocal:true}),/本地修改/);
+  await fs.unlink(codex);
+  await fs.mkdir(codex);
+  const replacedRows: Array<{agent:string;name?:string;status:string;detail?:string}>=[];
+  await list(root,await readManifest(root),()=>{},row=>replacedRows.push(row));
+  assert.ok(replacedRows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='invalid-link'));
+});
+
+
+test('CLI group sync validates all consumers and rolls back skill trees and CLI on failure', async t=>{
+  const {root,source,base}=await fixture(t);
+  const oldCommit='1'.repeat(40), newCommit='2'.repeat(40), remote=path.join(base,'remote-group');
+  const names=['lark-one','lark-two'], agents=['codex','claude'];
+  await fs.mkdir(remote);
+  for (const name of names) {
+    for (const agent of agents) await fs.cp(source,path.join(root,agent,'skills',name),{recursive:true});
+    await fs.cp(source,path.join(remote,name),{recursive:true});
+    await fs.appendFile(path.join(remote,name,'SKILL.md'),'upstream new\n');
+    const opts={fetch:async()=>({dir:source,commit:oldCommit}),log:()=>{},ref:'v1',cli:'lark-cli',cliVersion:'1.0.0',getVersion:async()=> '1.0.0',apply:true,takeover:true};
+    await adopt(root,name,agents,'larksuite/cli',opts);
+    await share(root,name,agents,opts);
+  }
+  let version='1.0.0'; const writes:string[]=[];
+  const cliOps:import('./cli-packages.mjs').CliPackageOps={
+    locate:async(packageName,bin)=>({manager:'pnpm',command:'pnpm',packageName,bin,version,binPath:'/prefix/lark-cli',binDirectory:'/prefix',packageDirectory:'/prefix/pkg',registry:'https://registry.npmjs.org/'}),
+    release:async(_installation,version)=>({version,integrity:'sha512-'+version,binPath:'bin/lark-cli'}),
+    version:async()=>version, install:async(_installation,release)=>{version=release.version;writes.push(version);},
+  };
+  const opts={source:'larksuite/cli',packageName:'@larksuite/cli',version:'1.0.1',ref:'v1.0.1',cliOps,loadGroup:async()=>({directory:remote,commit:newCommit}),log:()=>{},replaceLocal:true};
+  const before=await readManifest(root);
+  const invalid=structuredClone(before);
+  invalid.entries.codex['../escape']=structuredClone(invalid.entries.codex['lark-one']);
+  await saveManifest(root,invalid);
+  await assert.rejects(syncCliGroup(root,'lark-cli',agents,opts),/无效的 skill 名称/);
+  await saveManifest(root,before);
+  await assert.rejects(syncCliGroup(root,'lark-cli',['codex'],opts),/未选中/);
+  const collision=structuredClone(before);
+  const directory=collision.entries.codex['lark-one'].sharedDir!;
+  collision.groups!['foreign-group']={directory,baseline:null,commit:null};
+  await saveManifest(root,collision);
+  await assert.rejects(syncCliGroup(root,'lark-cli',agents,opts),/共享目录被多个来源占用/);
+  await saveManifest(root,before);
+  const drift=path.join(root,'skill-manager','store',directory,'external.txt');
+  await fs.writeFile(drift,'external edit');
+  await assert.rejects(syncCliGroup(root,'lark-cli',agents,opts),/共享内容缺失或已被改动/);
+  await fs.unlink(drift);
+  const preview=await syncCliGroup(root,'lark-cli',agents,{...opts,apply:false});
+  assert.deepEqual(preview.names,names); assert.equal(version,'1.0.0'); assert.deepEqual(await readManifest(root),before);
+  await assert.rejects(syncCliGroup(root,'lark-cli',agents,{...opts,apply:true,save:async(r,m)=>{await saveManifest(r,m);throw Error('injected failure')}}),/injected failure/);
+  assert.deepEqual(writes,['1.0.1','1.0.0']); assert.deepEqual(await readManifest(root),before);
+  for (const name of names) assert.match(await fs.readFile(path.join(root,'codex','skills',name,'SKILL.md'),'utf8'),/version one/);
+  const applied=await syncCliGroup(root,'lark-cli',agents,{...opts,apply:true});
+  assert.ok('backup' in applied); assert.equal(version,'1.0.1');
+  const after=await readManifest(root);
+  for (const name of names) for (const agent of agents) {
+    assert.equal(after.entries[agent][name].ref,'v1.0.1');
+    assert.equal(after.entries[agent][name].cli?.version,'1.0.1');
+    assert.match(await fs.readFile(path.join(root,agent,'skills',name,'SKILL.md'),'utf8'),/upstream new/);
+  }
 });
