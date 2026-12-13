@@ -4,7 +4,9 @@
 
 - Adopt existing skills in place after verifying their full contents against an upstream source. A historical baseline can be verified separately from the ref to track.
 - Move compatible copies across agents to one readable shared directory. sm backs up the copies, verifies the links, and rolls back a failed batch.
-- Preview either direct command as JSON and apply with the matching digest after host approval, or confirm the batch in a terminal.
+- Preview management commands directly as JSON and apply with the matching digest after host approval, or confirm the batch in a terminal. The old `sm plan` entry point has been removed.
+- Install from a source in one operation, and install, update or remove a batch of agents with backups and rollback.
+- Optionally upgrade a global npm or pnpm CLI with its skill when a verified package-to-Git mapping exists.
 - Include source refs, installed commits, CLI bindings, and resolved shared paths in the JSON inventory.
 
 ## 0.0.3 — 2026-12-12
