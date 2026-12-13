@@ -1,4 +1,4 @@
-import { adopt, applyInteractive, manageBatch, remove as removeSkill, saveManifest, share } from './skillmgr.mjs';
+import { adopt, applyInteractive, manageBatch, mapCli, remove as removeSkill, saveManifest, share } from './skillmgr.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -666,6 +666,81 @@ test('batch sharing rolls back all copied targets and reuses the verified shared
   await share(root,'demo',names,{log:()=>{}});
   assert.equal(await fs.realpath(dest('dsh')),dirs[0]);
   assert.equal((await share(root,'demo',names,{log:()=>{}})).backup,undefined);
+});
+
+test('linked upgrade requires explicit selection and restores both sides if the skill commit fails', async t => {
+  const {root,source,dest,base}=await fixture(t);
+  const originalRef='v1', newRef='v2', installedCommit='1'.repeat(40), candidateCommit='2'.repeat(40);
+  const candidate=path.join(base,'new-skill');
+  await fs.cp(source,candidate,{recursive:true});
+  await fs.appendFile(path.join(candidate,'SKILL.md'),'release two');
+  const fetch: import('./types.mjs').FetchSkill=async entry=>entry.ref === newRef
+    ? {dir:candidate,commit:candidateCommit} : {dir:source,commit:installedCommit};
+  let version='1.0.0';
+  const writes:string[]=[];
+  const cliOps: import('./cli-packages.mjs').CliPackageOps={
+    locate:async (packageName,bin)=>({manager:'pnpm',command:'pnpm',packageName,bin,version,binPath:'/prefix/linked-demo',binDirectory:'/prefix',packageDirectory:'/prefix/demo',registry:'https://registry.npmjs.org/'}),
+    release:async (_install,requested)=>({version:requested,integrity:'sha512-test-'+requested,binPath:'dist/cli.mjs'}),
+    version:async ()=>version,
+    install:async (_install,released)=>{version=released.version; writes.push(version);},
+  };
+  const options={fetch,getVersion:async()=>version,log:()=>{}};
+  await register(root,'codex','demo','owner/repo',{mode:'copy',ref:originalRef,cli:'linked-demo',cliVersion:version,getVersion:options.getVersion},fetch);
+  await update(root,'codex','demo',{...options,apply:true,confirm:async()=>true});
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'@owner/demo',bin:'linked-demo',version:'2.0.0',ref:newRef},{apply:true,fetch,log:()=>{}});
+  const initial=await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8');
+  const before=await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8');
+  const ordinary=await manageBatch(root,'update','demo',['codex'],{...options,cliOps,apply:true});
+  assert.equal(ordinary.cliUpgrade?.version,'2.0.0');
+  assert.deepEqual(writes,[]);
+  const linked={...options,cliOps,withCli:true};
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{
+    ...linked,apply:true,save:async(r,m)=>{await saveManifest(r,m);throw Error('injected skill write failure');}
+  }),/injected skill write failure/);
+  assert.deepEqual(writes,['2.0.0','1.0.0']);
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),initial);
+  assert.equal(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),before);
+  await manageBatch(root,'update','demo',['codex'],{...linked,apply:true});
+  const entry=(await readManifest(root)).entries.codex.demo;
+  assert.equal(entry.cli?.version,'2.0.0');
+  assert.equal(entry.commit,candidateCommit);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/release two/);
+});
+
+test('upstream maps require the pinned commit and preserve an unselected old CLI consumer', async t => {
+  const {root,source,dest,base}=await fixture(t);
+  const upstream=path.join(base,'upstream'), mapped=path.join(base,'mapped');
+  for (const directory of [upstream,mapped]) await fs.cp(source,directory,{recursive:true});
+  let commit='2'.repeat(40), writes=0;
+  await fs.writeFile(path.join(upstream,'sm-cli-versions.json'),JSON.stringify({
+    version:1,package:'linked-fixture',bin:'linked-demo',versions:[{version:'2.0.0',ref:'v2',commit}],
+  }));
+  await fs.appendFile(path.join(mapped,'SKILL.md'),'new release');
+  const fetch: import('./types.mjs').FetchSkill=async entry=>entry.ref === 'v2'
+    ? {dir:mapped,commit} : {dir:entry.ref ? source : upstream,commit:'1'.repeat(40)};
+  const cliOps: import('./cli-packages.mjs').CliPackageOps={
+    locate:async (packageName,bin)=>({manager:'npm',command:'npm',packageName,bin,version:'1.0.0',binPath:'/prefix/linked-demo',
+      binDirectory:'/prefix',packageDirectory:'/prefix/demo',registry:'https://registry.npmjs.org/'}),
+    release:async (_installation,version)=>({version,integrity:'sha512-fixture-'+version,binPath:'dist/cli.mjs'}),
+    version:async ()=>'1.0.0',
+    install:async ()=>{writes++;},
+  };
+  const opts={fetch,cliOps,getVersion:async()=>'1.0.0',log:()=>{}};
+  for (const agent of ['codex','claude']) {
+    await register(root,agent,'demo','owner/repo',{mode:'shared',ref:'v1',cli:'linked-demo',cliVersion:'1.0.0',getVersion:opts.getVersion,log:()=>{}},fetch);
+    await update(root,agent,'demo',{...opts,apply:true,confirm:async()=>true});
+  }
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'linked-fixture',bin:'linked-demo',version:'2.0.0',ref:'v2'},{...opts,apply:true});
+  const before=await readManifest(root);
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,withCli:true,apply:true}),/不兼容的旧 CLI 绑定/);
+  const available=await manageBatch(root,'update','demo',['codex','claude'],{...opts,withCli:true,apply:false});
+  assert.equal(available.cliUpgrade?.commit,commit);
+  assert.equal(available.changes.length,1);
+  commit='3'.repeat(40);
+  await assert.rejects(manageBatch(root,'update','demo',['codex','claude'],{...opts,withCli:true,apply:true}),/上游提交已变化/);
+  assert.equal(writes,0);
+  assert.deepEqual(await readManifest(root),before);
+  assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
 });
 
 test('batch rollback restores originals and manifest after a persisted save reports failure', async t => {

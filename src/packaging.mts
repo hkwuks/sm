@@ -87,6 +87,8 @@ async function verifyPackage(archive?: string) {
       }
       const help = await exec(process.execPath, [cli, '--help'], { cwd: directory, env });
       assert.doesNotMatch(help.stdout, /\bsm apply\b/);
+      assert.match(help.stdout,/\bsm map-cli\b/);
+      assert.match(help.stdout,/--with-cli/);
       const version = await exec(process.execPath, [cli, '--version'], { cwd: directory, env });
       if (version.stdout.trim() !== manifest.version) throw Error('Packaged CLI did not report its version.');
       const configHome = path.join(directory, 'config');

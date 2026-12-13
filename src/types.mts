@@ -24,11 +24,21 @@ export interface SkillEntry {
   commit?: string | null;
 }
 export interface SharedGroup { baseline: Snapshot | null; commit: string | null; directory: string }
+export interface CliMapping {
+  name: string;
+  source: string;
+  packageName: string;
+  bin: string;
+  version: string;
+  ref: string;
+  commit: string;
+}
 export interface Manifest {
   version: 1;
   entries: Record<string, Record<string, SkillEntry>>;
   targets?: Record<string, TargetRecord>;
   groups?: Record<string, SharedGroup>;
+  cliMappings?: CliMapping[];
 }
 export interface ChangeOptions {
   review?: (state: Record<string, unknown>) => void;

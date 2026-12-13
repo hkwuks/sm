@@ -59,16 +59,17 @@
 ## 为 sm 增加 npm 和 pnpm 管理的 CLI 与 skill 联动升级
 
 - ID: TF-20261212-12cdb1
-- Status: clarified
+- Status: in_progress
 - Priority: normal
 - Owner: Unknown
 - Source: 用户确认单独排在宿主验收之后；命中已核实的 CLI 包版本和 skill Git ref 映射时，普通更新提示是否合并到同一预览
 - Kind: capability
 - Added: 2026-12-12
-- Updated: 2026-12-12
+- Updated: 2026-12-13
 - Goal: 为 sm 增加 npm 和 pnpm 管理的 CLI 与 skill 联动升级
-- Task: Not promoted.
-- Next action: 先完成 TF-20261212-d78105 的宿主验收，再单独制定方案。核对 npm/pnpm 的包和 bin 映射，已有匹配版本才提示，将 CLI 和 skill 影响加入同一批准计划。
+- Task: `TaskFlowDocs/2026-12-13-cli-skill-upgrade/`
+- Initial files: plan.md=057ee9348673844107b96ca00770b8d3289cbbd4bb4b1ead31271f076640ab76 prd.md=3afb6e4057a243e408a34370373c17a70db65b5b98e0b6d7b2f1fb61060ffff9 spec.md=a699a7a7b4c95a39f151f2b8e5336edbd6dc567bcfcbbf2cdef2bd33ce140fdc
+- Next action: v1 实现与 Windows 验收通过，等用户审查。先处理直接命令功能分支，再处理联动升级的 PR；发布另行确认。
 
 ## 为 sm 增加面向 Agent 的直接 adopt 和 share 命令及批量确认
 

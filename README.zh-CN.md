@@ -135,7 +135,21 @@ sm share NAME --agent codex,claude --json
 sm add-source <skill名> <来源> --agent codex --ref <git-ref> --cli <cli名称> --cli-version <完整版本> --apply
 ```
 
-CLI 与 ref 的对应关系必须来自上游文档或维护者；sm 不会自行推断。仅在正文提及的 CLI 依赖无法自动识别。sm 不会安装或更新 CLI。
+CLI 与 ref 的对应关系来自上游声明或手工登记。仅在正文提及的 CLI 依赖无法自动识别。
+
+### 联动升级 CLI 与 skill
+
+`sm update NAME --agent codex,claude --json` 在核实全局 CLI 和更高版本的映射后，返回 `cliUpgrade` 提示。加 `--with-cli` 才将 CLI 升级纳入审批。要选择具体的映射版本，可再指定 `--cli-version VERSION`。
+
+```powershell
+sm map-cli NAME --source OWNER/REPO --package @scope/cli --bin tool --cli-version 2.0.0 --ref v2.0.0 --apply
+sm update NAME --agent codex,claude --with-cli --json
+sm update NAME --agent codex,claude --with-cli --apply
+```
+
+维护者可以在跟踪仓库默认分支的 `SKILL.md` 同级添加 `sm-cli-versions.json`，其中包含 `version: 1`、`package`、`bin` 和 `versions` 数组。每条记录指定确切 CLI `version`、skill Git `ref` 以及完整 Git `commit`。请在添加声明前核实对应的 skill 提交。
+
+sm 核对 PATH 上实际提供命令的全局 npm 或 pnpm 包、注册表元数据，以及同一命令的其他 skill 绑定。预览列出确切的安装和回退参数。skill 写入失败时，会在同次审批内尝试恢复原包版本并报告两侧实际状态。项目依赖和生命周期脚本的额外副作用超出本功能的恢复范围。
 
 > [!WARNING]
 > 当前依赖 `skills@1.10.1` 使用的 `tar` 版本存在高危安全公告。请使用可信来源，并在安装 skill 前关注上游修复状态。

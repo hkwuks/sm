@@ -12,7 +12,9 @@ import { parse as parseYaml } from 'yaml';
 import { resolveSource, installSkills, getSupportedAgents, detectAgents, searchSkills } from 'skills';
 import { targetRecord, verifyTarget, nestedPaths, resolvedDirectory } from './targets.mjs';
 import { assertNotExternallyManaged } from './ownership.mjs';
-import type { Manifest, SkillEntry, Snapshot, RegisterOptions, UpdateOptions, FetchSkill, VersionReader, StageResult, Log, Ask, TargetOptions, ChangeOptions } from './types.mjs';
+import type { Manifest, SkillEntry, Snapshot, RegisterOptions, UpdateOptions, FetchSkill, VersionReader, StageResult, Log, Ask, TargetOptions, ChangeOptions, CliMapping } from './types.mjs';
+import { comparePackageVersions, globalCliPackages, installArguments, sameInstallation, validatePackageBinding } from './cli-packages.mjs';
+import type { CliInstallation, CliRelease, CliPackageOps } from './cli-packages.mjs';
 
 export const agents = ['codex', 'claude', 'dsh', 'opencode'];
 
@@ -760,8 +762,171 @@ export async function share(root: string, name: string, inputAgents: string[], o
   return opts.apply === false ? run() : withLock(root,run);
 }
 
+type MappingRequest = Omit<CliMapping,'name'|'commit'>;
+
+function validCliMapping(value:CliMapping) {
+  validateName(value.name);
+  safeSource(value.source);
+  validatePackageBinding(value.packageName,value.bin,value.version);
+  validateMappingRef(value.ref);
+  if (!value.version || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.commit)) {
+    throw Error('CLI 映射必须使用已核实的 Git ref 和完整提交');
+  }
+  return {name:value.name,source:value.source,packageName:value.packageName,bin:value.bin,version:value.version,ref:value.ref,commit:value.commit.toLowerCase()};
+}
+
+function validateMappingRef(ref:string) {
+  if (!ref || ref.startsWith('-') || /[\x00-\x20\x7f]/.test(ref)) throw Error('CLI 映射的 Git ref 无效');
+}
+
+export async function mapCli(root:string,name:string,request:MappingRequest,opts:ManagementOptions={}) {
+  validateName(name);
+  safeSource(request.source);
+  validatePackageBinding(request.packageName,request.bin,request.version);
+  validateMappingRef(request.ref);
+  const run=async ()=>{
+    const data=await readManifest(root);
+    if (nativeOwner(name) || !Object.values(data.entries).some(entries=>entries[name]?.source === request.source && entries[name]?.cli?.name === request.bin)) {
+      throw Error('没有与来源和 CLI 匹配的已登记 skill');
+    }
+    return inStage({source:request.source,ref:request.ref,baseline:null,cli:{name:request.bin,version:request.version}},name,async ({dir,commit})=>{
+      const mapping=validCliMapping({...request,name,commit:commit ?? ''});
+      await verifyDeclaredCli({source:request.source,ref:request.ref,baseline:null,cli:{name:request.bin,version:request.version}},[dir]);
+      const prior=data.cliMappings?.find(item=>item.name === name && item.source === request.source && item.bin === request.bin && item.version === request.version);
+      if (prior) {
+        if (!same(validCliMapping(prior),mapping)) throw Error('同一 CLI 版本已有不同映射');
+        return {mapping};
+      }
+      opts.log?.('登记 CLI 版本映射: '+mapping.packageName+'@'+mapping.version+' → '+mapping.ref+' ('+mapping.commit+')');
+      opts.review?.({manifest:data,mapping});
+      if (opts.apply) await saveBatchManifest(root,data,{...data,cliMappings:[...data.cliMappings ?? [],mapping]},opts.save ?? saveManifest);
+      return {mapping};
+    },opts.fetch);
+  };
+  return opts.apply ? withLock(root,run) : run();
+}
+
+async function upstreamCliMappings(name:string,entry:SkillEntry,fetch:FetchSkill) {
+  return inStage({...entry,ref:null},name,async ({dir})=>{
+    const file=path.join(dir,'sm-cli-versions.json');
+    const stat=await assertNoLink(file);
+    if (!stat) return [];
+    if (!stat.isFile() || stat.size > 65536) throw Error('上游 CLI 映射文件无效');
+    const value:unknown=JSON.parse(await fs.readFile(file,'utf8'));
+    if (!isRecord(value) || value.version !== 1 || typeof value.package !== 'string' || typeof value.bin !== 'string' || !Array.isArray(value.versions)) throw Error('上游 CLI 映射结构无效');
+    const packageName=value.package, bin=value.bin;
+    return value.versions.map((item:unknown)=>{
+      if (!isRecord(item) || typeof item.version !== 'string' || typeof item.ref !== 'string' || typeof item.commit !== 'string') throw Error('上游 CLI 版本记录无效');
+      return validCliMapping({name,source:entry.source,packageName,bin,version:item.version,ref:item.ref,commit:item.commit});
+    });
+  },fetch);
+}
+
+interface LinkedUpgrade {
+  mapping:CliMapping;
+  installation:CliInstallation;
+  release:CliRelease;
+  rollback:CliRelease;
+}
+
+async function prepareLinkedUpgrade(data:Manifest,name:string,agents:string[],requested:string|undefined,fetch:FetchSkill,ops:CliPackageOps):Promise<LinkedUpgrade|undefined> {
+  const first=getEntry(data,agents[0],name);
+  if (!first?.cli || nativeOwner(name)) return;
+  const candidates=[...(data.cliMappings ?? []).filter(item=>item.name === name && item.source === first.source),...await upstreamCliMappings(name,first,fetch)];
+  const versions=new Map<string,CliMapping>();
+  for (const item of candidates) {
+    if (item.bin !== first.cli.name) continue;
+    const mapping=validCliMapping(item);
+    const existing=versions.get(mapping.version);
+    if (existing && !same(existing,mapping)) throw Error('手工和上游的 CLI 版本映射不一致: '+mapping.version);
+    versions.set(mapping.version,mapping);
+  }
+  const mapping=[...versions.values()]
+    .filter(candidate=>(!requested || candidate.version === requested) && comparePackageVersions(candidate.version,first.cli!.version)>0)
+    .sort((left,right)=>comparePackageVersions(right.version,left.version))[0];
+  if (!mapping) return;
+  const installation=await ops.locate(mapping.packageName,mapping.bin);
+  if (installation.version !== first.cli.version || await ops.version(installation) !== first.cli.version) throw Error('当前 CLI 与已登记旧版本不一致');
+  for (const [agent,entries] of Object.entries(data.entries)) for (const [skill,entry] of Object.entries(entries)) {
+    if (entry.cli?.name !== mapping.bin) continue;
+    if (skill === name && agents.includes(agent) && entry.source === mapping.source && entry.cli.version === installation.version) continue;
+    if (entry.cli.version !== mapping.version) throw Error('仍有不兼容的旧 CLI 绑定: '+agent+'/'+skill);
+  }
+  for (const agent of agents) {
+    const entry=getEntry(data,agent,name);
+    if (!entry || entry.source !== mapping.source || entry.cli?.name !== mapping.bin || entry.cli.version !== installation.version) throw Error(agent+' 的 CLI 或来源与所选映射不一致');
+  }
+  const [release,rollback]=await Promise.all([ops.release(installation,mapping.version),ops.release(installation,installation.version)]);
+  const entry:SkillEntry={...first,ref:mapping.ref,cli:{name:mapping.bin,version:mapping.version}};
+  await inStage(entry,name,async ({dir,commit})=>{
+    if (commit !== mapping.commit || !await snapshot(dir)) throw Error('CLI 映射的上游提交已变化或不存在');
+    await verifyDeclaredCli(entry,[dir]);
+  },fetch);
+  return {mapping,installation,release,rollback};
+}
+
+function bindLinkedVersion(data:Manifest,name:string,agents:string[],mapping:CliMapping) {
+  const groups=new Map<string,string>();
+  for (const agent of agents) {
+    const entry=data.entries[agent][name];
+    const previous=entry.sharedKey;
+    if (previous && previous !== groupKey(name,entry)) throw Error('原共享记录不一致');
+    entry.ref=mapping.ref;
+    entry.cli={name:mapping.bin,version:mapping.version};
+    entry.commit=mapping.commit;
+    if (!previous) continue;
+    const next=groupKey(name,entry);
+    entry.sharedKey=next;
+    if (groups.has(previous)) continue;
+    const group=data.groups?.[previous];
+    if (!data.groups || !group || data.groups[next]) throw Error('CLI 绑定变更与现有共享组冲突');
+    data.groups[next]={...group,commit:mapping.commit};
+    delete data.groups[previous];
+    groups.set(previous,next);
+  }
+}
+
+class LinkedApplyError extends Error {
+  constructor(message:string,readonly details:Record<string,unknown>,cause:unknown) { super(message,{cause}); }
+}
+
+async function applyLinkedVersion(plan:LinkedUpgrade,ops:CliPackageOps,runSkill:(verify:()=>Promise<void>)=>Promise<void>,verifySkillRestored:()=>Promise<void>) {
+  const {installation,release,rollback}=plan;
+  const locate=()=>ops.locate(installation.packageName,installation.bin);
+  const verify=async (expected:string) => {
+    const installed=await locate();
+    if (!sameInstallation(installed,installation) || installed.version !== expected || await ops.version(installed) !== expected) {
+      throw Error('CLI 的实际安装或版本发生变化');
+    }
+  };
+  if (!same(await locate(),installation) || !same(await ops.release(installation,release.version),release) ||
+      !same(await ops.release(installation,rollback.version),rollback)) throw Error('已批准的包归属或确切版本已变化');
+  await verify(installation.version);
+  try {
+    await ops.install(installation,release);
+    await verify(release.version);
+    await runSkill(()=>verify(release.version));
+  } catch (error) {
+    let currentVersion:string|null=null, rollbackError:string|undefined, skillRestored=false;
+    try {
+      const current=await locate();
+      if (!sameInstallation(current,installation)) throw Error('安装归属已变化，未执行覆盖式恢复');
+      currentVersion=current.version;
+      if (current.version === release.version) await ops.install(installation,rollback);
+      await verify(rollback.version);
+      currentVersion=rollback.version;
+    } catch (failure) {
+      rollbackError=errorMessage(failure);
+      try { currentVersion=(await locate()).version; } catch { currentVersion=null; }
+    }
+    try { await verifySkillRestored(); skillRestored=true; } catch { /* Report the state below. */ }
+    const message=errorMessage(error)+(rollbackError ? '；CLI 恢复失败: '+rollbackError : '；已核实 CLI 保留或恢复到 '+rollback.version);
+    throw new LinkedApplyError(message,{cliVersion:currentVersion,cliRestored:!rollbackError,skillRestored},error);
+  }
+}
+
 type ManagedBatchAction = 'install' | 'update' | 'remove';
-type BatchManagementOptions = ManagementOptions & Pick<RegisterOptions, 'mode' | 'ref' | 'cli' | 'cliVersion' | 'getVersion'> & {source?: string};
+type BatchManagementOptions = ManagementOptions & Pick<RegisterOptions, 'mode' | 'ref' | 'cli' | 'cliVersion' | 'getVersion'> & {source?: string; withCli?:boolean; upgradeVersion?:string; cliOps?:CliPackageOps};
 type PathState = {kind:'missing'} | {kind:'link'; target:string} | {kind:'directory'; content:Snapshot};
 type PlannedPath = PathState & {stage?:string};
 interface PathChange {dest:string; before:PathState; after:PlannedPath}
@@ -785,7 +950,7 @@ function matchingPathState(actual: PathState, expected: PathState) {
   return same(actual,expected);
 }
 
-async function applyPathChanges(root: string, original: Manifest, next: Manifest, changes: PathChange[], backup: string, opts: BatchManagementOptions) {
+async function applyPathChanges(root: string, original: Manifest, next: Manifest, changes: PathChange[], backup: string, opts: BatchManagementOptions, beforeCommit?:()=>Promise<void>) {
   const log = opts.log ?? output;
   const moved: Array<{effect:PathChange; old?:string; installed:boolean}> = [];
   try {
@@ -815,6 +980,7 @@ async function applyPathChanges(root: string, original: Manifest, next: Manifest
     }
     for (const effect of changes) if (!matchingPathState(await pathState(effect.dest),pathFingerprint(effect.after))) throw Error('提交前目标发生变化: '+effect.dest);
     if (!same(await readManifest(root),original)) throw Error('提交前清单发生变化');
+    await beforeCommit?.();
     await saveBatchManifest(root,original,next,opts.save ?? saveManifest);
   } catch (error) {
     const failures: string[] = [];
@@ -867,7 +1033,6 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
         (planning.entries[agent] ??= {})[name]=entry;
       }
     }
-    const next=structuredClone(planning);
     const seen=new Map<string,{dest:string; state:PathState}>();
     const changes=new Map<string,PathChange>();
     const stageDirectory=await fs.mkdtemp(path.join(os.tmpdir(),'sm-batch-'));
@@ -881,6 +1046,8 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       sources.set(key,loaded);
       return loaded;
     };
+    const cliOps=opts.cliOps ?? globalCliPackages;
+    let candidate:LinkedUpgrade|undefined;
     const observe=async (dest:string) => {
       const key=physicalKey(dest), found=seen.get(key);
       if (found) return found.state;
@@ -901,6 +1068,30 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
     const cleanup=new Map<string,string>();
     const retainedShared=new Set<string>();
     try {
+      if (action === 'update' && (opts.details !== false || opts.withCli)) {
+        try { candidate=await prepareLinkedUpgrade(original,name,selected,opts.upgradeVersion,fetch,cliOps); }
+        catch (error) { if (opts.withCli) throw error; log('CLI 联动暂不可用: '+errorMessage(error)); }
+        if (opts.withCli && !candidate) throw Error('没有经过验证的 CLI 升级映射');
+      }
+      const linked=opts.withCli ? candidate : undefined;
+      const cliUpgrade=candidate ? {version:candidate.mapping.version,previous:candidate.installation.version,packageName:candidate.mapping.packageName,
+        bin:candidate.mapping.bin,manager:candidate.installation.manager,binPath:candidate.installation.binPath,packageDirectory:candidate.installation.packageDirectory,
+        ref:candidate.mapping.ref,commit:candidate.mapping.commit,included:!!linked,
+        commands:{apply:[candidate.installation.command,...installArguments(candidate.installation,candidate.mapping.version)],
+          rollback:[candidate.installation.command,...installArguments(candidate.installation,candidate.installation.version)]}} : undefined;
+      if (cliUpgrade) {
+        log((linked ? '联动升级 ' : '可用 CLI 联动升级 (--with-cli): ')+cliUpgrade.packageName+' '+cliUpgrade.previous+' → '+cliUpgrade.version);
+        if (linked) {
+          log('执行: '+JSON.stringify(cliUpgrade.commands.apply));
+          log('失败时尝试: '+JSON.stringify(cliUpgrade.commands.rollback));
+        }
+      }
+      if (linked) bindLinkedVersion(planning,name,selected,linked.mapping);
+      const getVersion=linked ? async (bin:string)=>{
+        if (bin !== linked.mapping.bin) throw Error('CLI 命令与已核实包不同');
+        return linked.release.version;
+      } : opts.getVersion;
+      const next=structuredClone(planning);
       for (const agent of selected) {
         const entry=getEntry(planning,agent,name);
         if (!entry) throw Error(agent+' 尚未登记来源');
@@ -928,7 +1119,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
           continue;
         }
         if (action === 'install' && before.kind !== 'missing') throw Error(agent+' 的目标已存在；使用 update 或 adopt 核对现有副本');
-        await update(root,agent,name,{apply:false,log,fetch,getVersion:opts.getVersion,details:opts.details,review:state=>{audit=state;}},planning);
+        await update(root,agent,name,{apply:false,log,fetch,getVersion,details:opts.details,review:state=>{audit=state;}},planning);
         if (!audit) continue;
         const staged=sources.get(JSON.stringify([entry.source,entry.ref]));
         if (!staged || !isRecord(audit.remote)) throw Error('缺少已验证的上游快照');
@@ -969,18 +1160,23 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       const cleanupCandidates=[...cleanup].filter(([key])=>!retainedShared.has(key) && !Object.values(next.entries).some(entries=>entries[name]?.sharedKey===key))
         .map(([,directory])=>directory).filter(directory=>[...seen.values()].some(item=>samePhysical(item.dest,directory) && item.state.kind==='directory'));
       const operations=[...changes.values()];
-      const result={targets,affected:[...affected].sort(),cleanupCandidates,
+      const result={targets,affected:[...affected].sort(),cleanupCandidates,cliUpgrade,
         changes:operations.map(({dest,before,after})=>({path:dest,from:before.kind,to:after.kind}))};
-      if (!changes.size && same(next,original)) return result;
+      if (!linked && !changes.size && same(next,original)) return result;
       for (const effect of operations) if (operations.some(other=>nestedPaths(other.dest,effect.dest))) throw Error('批次目标目录有嵌套关系');
       log('受影响 Agent: '+result.affected.join(', '));
       for (const directory of cleanupCandidates) log('共享内容将保留。单独使用 sm purge '+path.basename(directory)+' 预览清理。');
-      opts.review?.({name,selected,manifest:original,next,states:[...seen.values()],
+      opts.review?.({name,selected,manifest:original,next,states:[...seen.values()],linked,
         effects:operations.map(effect=>({dest:effect.dest,before:effect.before,after:pathFingerprint(effect.after)})),result});
       if (!opts.apply) return result;
       const backup=await backupState(root,original,operations.map(effect=>effect.dest),action+'-'+name);
       await verifyObserved();
-      await applyPathChanges(root,original,next,operations,backup,opts);
+      if (linked) {
+        await applyLinkedVersion(linked,cliOps,async verify=>{
+          await verifyObserved();
+          await applyPathChanges(root,original,next,operations,backup,opts,verify);
+        },verifyObserved);
+      } else await applyPathChanges(root,original,next,operations,backup,opts);
       log('备份: '+backup);
       return {...result,backup};
     } finally { await fs.rm(stageDirectory,{recursive:true,force:true}).catch(error=>log('暂存目录清理失败: '+errorMessage(error))); }
@@ -1482,6 +1678,7 @@ async function openMenu(root: string, action?: InteractiveAction) {
 const cliOptions = {
   root:{type:'string'}, agent:{type:'string'}, apply:{type:'boolean'}, ref:{type:'string'},
   source:{type:'string'}, 'baseline-ref':{type:'string'}, expect:{type:'string'},
+  package:{type:'string'}, bin:{type:'string'}, 'with-cli':{type:'boolean'},
   cli:{type:'string'}, 'cli-version':{type:'string'}, path:{type:'string'}, scope:{type:'string'},
   project:{type:'string'}, mode:{type:'string'}, help:{type:'boolean'}, json:{type:'boolean'},
   version:{type:'boolean',short:'v'},
@@ -1491,7 +1688,7 @@ type Arguments = ReturnType<typeof parseCommand>;
 const aliases: Record<string,string> = {ls:'list', add:'add-source', c:'check', up:'update', rm:'remove'};
 const cliAction = (action = '') => Object.hasOwn(aliases, action) ? aliases[action] : action;
 type ChangeRun = (options: ChangeOptions) => Promise<unknown>;
-const changeActions = new Set(['init','target','add-source','install','update','remove','purge','adopt','share']);
+const changeActions = new Set(['init','target','add-source','install','update','remove','purge','adopt','share','map-cli']);
 type PlanStatus = 'preview' | 'no-change' | 'blocked';
 interface Approval {
   digest: string;
@@ -1512,7 +1709,9 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
   const action = cliAction(raw);
   if (!changeActions.has(action) || values.apply || values.json || values.help || values.version || values.expect !== undefined) throw Error('预览需要明确的管理操作和参数');
   if (action !== 'adopt' && values['baseline-ref'] !== undefined) throw Error('历史基线仅用于 adopt');
-  if (action !== 'adopt' && action !== 'install' && values.source !== undefined) throw Error('--source 仅用于 adopt 或 install');
+  if (!['adopt','install','map-cli'].includes(action) && values.source !== undefined) throw Error('--source 不适用于此动作');
+  if (action !== 'map-cli' && (values.package !== undefined || values.bin !== undefined)) throw Error('包名和 bin 用于 map-cli');
+  if (action !== 'update' && values['with-cli'] !== undefined) throw Error('--with-cli 仅用于 update');
   if (action === 'init' && positionals.length === 1 && values.root) {
     return opts => init(values.root,process.env,{...opts,review:opts.review && (state => opts.review!({...state,action}))});
   }
@@ -1534,6 +1733,10 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
     const {source,ref,cli} = values;
     return bindRoot(opts => adopt(root,name,selected,source,{...opts,ref,cli,cliVersion:values['cli-version'],baselineRef:values['baseline-ref']}));
   }
+  if (action === 'map-cli' && name && positionals.length === 2 && values.source && values.package && values.bin && values['cli-version'] && values.ref) {
+    if (values.agent || values.cli || values.mode || values.path || values.scope || values.project) throw Error('map-cli 使用来源、包、bin、版本和 ref');
+    return bindRoot(opts=>mapCli(root,name,{source:values.source!,packageName:values.package!,bin:values.bin!,version:values['cli-version']!,ref:values.ref!},opts));
+  }
   if (action === 'target' && name && positionals.length === 2) {
     return bindRoot(opts => configureTarget(root,name,{directory:values.path,scope:values.scope,project:values.project},opts));
   }
@@ -1547,11 +1750,13 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
     if (action === 'remove' || action === 'update' || action === 'install') {
       const {agent,source,mode,ref,cli,path:target,scope,project} = values;
       if (target !== undefined || scope !== undefined || project !== undefined) throw Error('该操作使用已登记的 Agent 目录');
-      if ((!source || action !== 'install') && (mode !== undefined || ref !== undefined || cli !== undefined || values['cli-version'] !== undefined)) {
+      const withCli=values['with-cli'];
+      if ((!source || action !== 'install') && (mode !== undefined || ref !== undefined || cli !== undefined || (values['cli-version'] !== undefined && !withCli))) {
         throw Error('来源设置只适用于 install --source');
       }
       if (mode !== undefined && mode !== 'shared' && mode !== 'copy') throw Error('模式必须为 shared 或 copy');
-      return bindRoot(opts => manageBatch(root,action,name,agent.split(','),{...opts,source,mode,ref,cli,cliVersion:values['cli-version']}));
+      return bindRoot(opts => manageBatch(root,action,name,agent.split(','),{...opts,source,mode,ref,cli,withCli,
+        cliVersion:withCli ? undefined : values['cli-version'],upgradeVersion:withCli ? values['cli-version'] : undefined}));
     }
   }
   throw Error('参数错误，使用 --help 查看用法');
@@ -1674,7 +1879,8 @@ async function runDirect(command: Arguments, args: string[]) {
   } catch (error) {
     process.exitCode = 1;
     const reason = errorMessage(error);
-    output(JSON.stringify({schema:1,action:result.action,status:'blocked',code:reason.includes('计划状态已变化')?'STALE_PLAN':'APPLY_FAILED',reason,lines}));
+    output(JSON.stringify({schema:1,action:result.action,status:'blocked',code:reason.includes('计划状态已变化')?'STALE_PLAN':'APPLY_FAILED',reason,lines,
+      details:error instanceof LinkedApplyError ? error.details : undefined}));
   }
 }
 
@@ -1686,7 +1892,8 @@ const usage = [
   '写入命令直接预览；--apply 在终端确认；--apply --expect PLAN_ID --json 在宿主批准后执行',
   'sm init --root PATH | sm target AGENT (--path PATH | --scope global|project [--project PATH]) --apply',
   'sm add-source NAME SOURCE --agent AGENT [--ref REF --cli CLI --cli-version VERSION] [--mode shared|copy]',
-  'sm install NAME [--source SOURCE] --agent AGENTS | sm update NAME --agent AGENTS',
+  'sm install NAME [--source SOURCE] --agent AGENTS | sm update NAME --agent AGENTS [--with-cli [--cli-version VERSION]]',
+  'sm map-cli NAME --source SOURCE --package PACKAGE --bin BIN --cli-version VERSION --ref REF',
   'sm rm NAME --agent AGENTS | sm purge SHARED_DIRECTORY',
   'sm targets [--json] | sm find QUERY [--json] | sm detect [--json] | sm agents [--json]',
 ].join('\n');
