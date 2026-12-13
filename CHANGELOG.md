@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.5 — 2026-12-13
+
+- Add `sm target --preserve-local` to migrate managed skills with unknown baselines or local edits after explicit preview and backup, while retaining their existing update protections.
+- Keep destination collision, ownership, stale-plan and missing shared-store checks in place, with rollback coverage for migration failures.
+
 ## 0.0.4 — 2026-12-13
 
 - Adopt existing skills in place after verifying their full contents against an upstream source. A historical baseline can be verified separately from the ref to track.
