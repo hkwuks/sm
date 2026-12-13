@@ -24,6 +24,7 @@
   },
   "files": [
     "dist/skillmgr.mjs",
+    "dist/cli-packages.mjs",
     "dist/targets.mjs",
     "dist/ownership.mjs",
     "README.md",

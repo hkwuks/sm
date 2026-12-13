@@ -135,7 +135,21 @@ Some skills must match a specific CLI version. Do not assume a version in `SKILL
 sm add-source <skill> <source> --agent codex --ref <git-ref> --cli <cli-name> --cli-version <exact-version> --apply
 ```
 
-The CLI-to-ref relationship must come from upstream documentation or the maintainer; sm does not infer it. CLI dependencies mentioned only in prose cannot be detected automatically. sm does not install or update the CLI.
+The CLI-to-ref relationship comes from an upstream declaration or an explicitly registered mapping. CLI dependencies mentioned only in prose cannot be detected automatically.
+
+### Upgrade a CLI and its skill together
+
+`sm update NAME --agent codex,claude --json` includes `cliUpgrade` when sm verifies a matching global CLI and a newer mapped release. Add `--with-cli` to include it in the approval. Use `--cli-version VERSION` with `--with-cli` to select a particular mapped version.
+
+```sh
+sm map-cli NAME --source OWNER/REPO --package @scope/cli --bin tool --cli-version 2.0.0 --ref v2.0.0 --apply
+sm update NAME --agent codex,claude --with-cli --json
+sm update NAME --agent codex,claude --with-cli --apply
+```
+
+A maintainer can put `sm-cli-versions.json` next to `SKILL.md` in the tracked repository's default branch. The document has `version: 1`, `package`, `bin`, and a `versions` array. Each entry contains the exact CLI `version`, skill Git `ref`, and full Git `commit`. Map the version to a verified skill commit before adding the declaration.
+
+sm checks the global npm or pnpm package providing the executable on PATH, the registry metadata, and other skills bound to that command. Review the exact upgrade and recovery commands in the preview. If the skill write fails, sm attempts to restore the previous package version under the same approval and reports the final CLI and skill states. Project dependencies and lifecycle script side effects are outside this recovery scope.
 
 > [!WARNING]
 > The current `skills@1.10.1` dependency uses a `tar` version with high-severity security advisories. Use trusted sources and review the upstream fix status before installing skills.
