@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.6 — 2026-12-13
+
+- Explicitly adopt CLI-owned Lark and agent-browser skills while preserving and identifying local changes; share compatible copies and detect later external modifications.
+- Preview an explicit replacement of preserved local differences, with backups and rollback.
+- Synchronize all selected shared skills bound to one verified npm or pnpm CLI in one batch, protecting other consumers and restoring prior state after failures.
+- Clarify PowerShell multi-agent arguments and update the project skill instructions.
+
 ## 0.0.5 — 2026-12-13
 
 - Add `sm target --preserve-local` to migrate managed skills with unknown baselines or local edits after explicit preview and backup, while retaining their existing update protections.

@@ -22,6 +22,9 @@ export interface SkillEntry {
   sharedKey?: string;
   sharedDir?: string;
   commit?: string | null;
+  cliTakeover?: boolean;
+  upstreamBaseline?: Snapshot;
+  localChanges?: boolean;
 }
 export interface SharedGroup { baseline: Snapshot | null; commit: string | null; directory: string }
 export interface CliMapping {
@@ -57,6 +60,7 @@ export type VersionReader = (cli: string) => Promise<string>;
 export interface StageResult { dir: string; commit: string | null }
 export type FetchSkill = (entry: SkillEntry, name: string, stage: string) => Promise<StageResult>;
 export interface UpdateOptions extends ChangeOptions {
+  replaceLocal?: boolean;
   getVersion?: VersionReader;
   confirm?: () => Promise<boolean>;
   save?: (root: string, data: Manifest) => Promise<void>;

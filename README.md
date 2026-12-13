@@ -22,7 +22,7 @@
 - **Shared or independent.** Share one copy with links by default, or select an independent copy for an agent. Agents that use the same physical directory cannot have independent versions there.
 - **Preview first.** Registering a source does not modify an installed skill. Updates show a diff and require confirmation before writing.
 - **Protect local work.** Unknown baselines, local changes, conflicting targets, changed link destinations, and skills tracked by Vercel lockfiles prevent automatic takeover or overwrite.
-- **Respect CLI ownership.** Skills tied to a CLI can be bound to a verified CLI version and Git ref; known CLI-managed skills are left to their own tools.
+- **Respect CLI ownership.** Skills tied to a CLI can be bound to a verified CLI version and Git ref; known CLI-managed skills require explicit takeover with a verified version and ref.
 
 ## Get started
 
@@ -101,9 +101,9 @@ To move managed files with unknown baselines or local edits without changing the
 Writing commands preview by default. Add `--json` for the affected targets, status, and preview digest. Installation, update, and removal accept a comma-separated list of agents.
 
 ```sh
-sm install NAME --source OWNER/REPO --agent codex,claude --json
-sm update NAME --agent codex,claude --json
-sm rm NAME --agent codex,claude --json
+sm install NAME --source OWNER/REPO --agent 'codex,claude' --json
+sm update NAME --agent 'codex,claude' --json
+sm rm NAME --agent 'codex,claude' --json
 ```
 
 `install --source` records the source and installs the files in one operation. To install an already registered skill, omit `--source`. Use `add-source` to register a source separately.
@@ -115,8 +115,8 @@ For an approved host write, repeat the preview with the same arguments and add `
 Use the direct commands to manage skills you already have. Each command previews the full Agent selection by default.
 
 ```sh
-sm adopt NAME --source OWNER/REPO --agent codex,claude --json
-sm share NAME --agent codex,claude --json
+sm adopt NAME --source OWNER/REPO --agent 'codex,claude' --json
+sm share NAME --agent 'codex,claude' --json
 ```
 
 `adopt` verifies the full local file tree against the source, then records or corrects its baseline while keeping the installed files in place. Pass `--baseline-ref COMMIT` to verify an older installed revision and `--ref REF` to set the revision to track. An existing CLI binding can be carried forward with a verified ref, or set explicitly with `--cli` and `--cli-version`.
@@ -125,12 +125,21 @@ sm share NAME --agent codex,claude --json
 
 Run the same command with `--apply` in your own terminal to confirm the entire batch once. After the host has approved the exact write command, an agent can repeat the same arguments with `--apply --expect PLAN_ID --json`, using the `planId` from the preview. Configure the host to require approval for the write and to protect the managed directories. The digest binds the approved proposal to the actual state. If the target, content, configuration, or verified source changes, request a fresh preview.
 
+## Update multiple skills with one CLI
+
+For explicitly adopted CLI-owned shared skills, `sync-cli` previews and updates every registered skill bound to the named CLI together. Supply the verified package, exact CLI version and upstream Git ref; select every affected Agent. Add `--replace-local` only when the user has chosen to replace preserved local differences. sm backs up all affected shared content and attempts to restore both files and CLI if an update fails.
+
+```sh
+sm sync-cli lark-cli --source larksuite/cli --package @larksuite/cli --agent 'codex,claude' --cli-version 1.0.101 --ref v1.0.101 --replace-local --json
+```
+
 ## Skills tied to a CLI
 
 Some skills must match a specific CLI version. Do not assume a version in `SKILL.md` proves that relationship.
 
-- `lark-*` is treated as externally managed; check ownership and use the appropriate `lark-cli` workflow. The existing `lark-shared` rules specify `lark-cli update`.
-- `agent-browser` is managed by its CLI. Use `agent-browser skills get core` for the matching skill.
+- `lark-*` and `agent-browser` are external by default. To take over an existing skill, use `sm adopt NAME --source SOURCE --agent AGENTS --takeover --ref VERIFIED_REF --cli CLI --cli-version VERSION --json`. The CLI and version must match the installed tool.
+- When the local tree differs from the verified upstream snapshot, `--preserve-local` records both and preserves the local files. Such entries cannot be updated or removed by default. To replace the preserved differences with upstream content, preview `sm update NAME --agent AGENTS --replace-local --json`; the applied batch backs up the original. The recorded commit identifies the upstream comparison snapshot, not an assertion that a locally modified tree is identical to that commit. Sharing identical preserved copies is supported.
+- For `agent-browser`, manage the discovery entry only; the matching runtime instructions remain available through `agent-browser skills get core`. Running `lark-cli update` separately can change managed files; inspect for conflicts before updating with sm.
 - For other skills declaring `metadata.requires.bins`, provide the verified CLI name, exact version, and matching upstream Git ref. sm checks the installed CLI version during registration, checks, and updates. Multiple declared CLIs are not supported by this general update path.
 
 ```sh
@@ -141,12 +150,12 @@ The CLI-to-ref relationship comes from an upstream declaration or an explicitly 
 
 ### Upgrade a CLI and its skill together
 
-`sm update NAME --agent codex,claude --json` includes `cliUpgrade` when sm verifies a matching global CLI and a newer mapped release. Add `--with-cli` to include it in the approval. Use `--cli-version VERSION` with `--with-cli` to select a particular mapped version.
+`sm update NAME --agent 'codex,claude' --json` includes `cliUpgrade` when sm verifies a matching global CLI and a newer mapped release. Add `--with-cli` to include it in the approval. Use `--cli-version VERSION` with `--with-cli` to select a particular mapped version.
 
 ```sh
 sm map-cli NAME --source OWNER/REPO --package @scope/cli --bin tool --cli-version 2.0.0 --ref v2.0.0 --apply
-sm update NAME --agent codex,claude --with-cli --json
-sm update NAME --agent codex,claude --with-cli --apply
+sm update NAME --agent 'codex,claude' --with-cli --json
+sm update NAME --agent 'codex,claude' --with-cli --apply
 ```
 
 A maintainer can put `sm-cli-versions.json` next to `SKILL.md` in the tracked repository's default branch. The document has `version: 1`, `package`, `bin`, and a `versions` array. Each entry contains the exact CLI `version`, skill Git `ref`, and full Git `commit`. Map the version to a verified skill commit before adding the declaration.

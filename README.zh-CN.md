@@ -22,7 +22,7 @@
 - **共享或独立。** 默认共享一份文件并使用链接，也可以为 Agent 选择独立副本。如果多个 Agent 使用同一个物理目录，就无法在该目录内保持独立版本。
 - **先预览再应用。** 登记来源不会修改已安装的 skill；更新先显示差异，再由你确认。
 - **保护本地内容。** 基线未知、本地修改、目标冲突、链接目标变化，以及 Vercel 锁文件已经跟踪的 skill，都会阻止自动接管或覆盖。
-- **考虑 CLI 版本。** 关联 CLI 的 skill 可以绑定已核实的 CLI 版本和 Git ref；已知由 CLI 管理的 skill 交由原工具处理。
+- **考虑 CLI 版本。** 关联 CLI 的 skill 可以绑定已核实的 CLI 版本和 Git ref；已知由 CLI 管理的 skill 需要明确接管，并绑定已核实的版本和 ref。
 
 ## 快速开始
 
@@ -101,9 +101,9 @@ sm rm <skill名> --agent codex --apply
 写入命令默认预览。加 `--json` 可读取目标、状态和预览摘要。安装、更新和删除可用逗号分隔多个 Agent。
 
 ```powershell
-sm install NAME --source OWNER/REPO --agent codex,claude --json
-sm update NAME --agent codex,claude --json
-sm rm NAME --agent codex,claude --json
+sm install NAME --source OWNER/REPO --agent 'codex,claude' --json
+sm update NAME --agent 'codex,claude' --json
+sm rm NAME --agent 'codex,claude' --json
 ```
 
 `install --source` 一次完成来源登记和文件安装。安装已登记的 skill 时省略 `--source`。需要单独登记时使用 `add-source`。
@@ -115,8 +115,8 @@ sm rm NAME --agent codex,claude --json
 以下直接命令默认预览已选的一批 Agent。
 
 ```powershell
-sm adopt NAME --source OWNER/REPO --agent codex,claude --json
-sm share NAME --agent codex,claude --json
+sm adopt NAME --source OWNER/REPO --agent 'codex,claude' --json
+sm share NAME --agent 'codex,claude' --json
 ```
 
 `adopt` 校验现有目录的完整文件树，原地登记或改正来源并建立基线。用 `--baseline-ref COMMIT` 核对已安装的历史提交，用 `--ref REF` 指定后续跟踪的版本。CLI 绑定沿用已有记录时也须核实跟踪 ref，或通过 `--cli` 和 `--cli-version` 明确绑定。
@@ -125,12 +125,21 @@ sm share NAME --agent codex,claude --json
 
 在自己的终端给同一条命令加 `--apply`，可一次确认整批变更。Agent 在宿主批准具体写入命令之后，用相同参数加 `--apply --expect PLAN_ID --json`，其中 `PLAN_ID` 来自预览的 `planId`。宿主须针对实际写入要求批准，并保护管理目录。摘要用于复核已批准的变更。目标、文件、配置或已核实的来源改变时，重新预览。
 
+## 同步使用同一 CLI 的多个 skill
+
+对于已明确接管并共享的 CLI skill，`sync-cli` 一次预览并同步该 CLI 的所有已登记 skill。请指定已核实的包名、确切版本和上游 Git ref，并选择所有受影响的 Agent。只有用户决定用上游内容替换保留的本地差异时才加 `--replace-local`。sm 会备份所有共享内容；失败时尝试恢复文件和 CLI。
+
+```powershell
+sm sync-cli lark-cli --source larksuite/cli --package '@larksuite/cli' --agent 'codex,claude' --cli-version 1.0.101 --ref v1.0.101 --replace-local --json
+```
+
 ## 关联 CLI 的技能
 
 部分 skill 必须与特定 CLI 版本匹配；不能假设 `SKILL.md` 中的版本号就证明两者对应。
 
-- `lark-*` 按外部工具管理；请核实归属并使用相应的 `lark-cli` 流程。现有 `lark-shared` 规则要求使用 `lark-cli update`。
-- `agent-browser` 由其 CLI 管理，使用 `agent-browser skills get core` 获取匹配的 skill。
+- `lark-*` 和 `agent-browser` 默认为外部管理。明确接管已有文件时，使用 `sm adopt NAME --source SOURCE --agent AGENTS --takeover --ref 已核实的REF --cli CLI --cli-version 版本 --json`；CLI 和版本必须与已安装工具一致。
+- 本地文件与已核实的上游快照不同时，`--preserve-local` 会分别记录两者并保留本地文件。默认不会更新或删除这些条目；若决定用上游内容替换，可先使用 `sm update NAME --agent AGENTS --replace-local --json` 预览，应用时会备份原内容。此时登记的提交是上游对比快照，并不表示保留的本地文件与该提交完全相同。内容相同的保留副本可以共享。
+- 对 `agent-browser`，sm 管理发现入口；运行时指南仍由 `agent-browser skills get core` 提供。另行运行 `lark-cli update` 可能改变受管理文件，后续更新前应检查冲突。
 - 其他在 frontmatter 的 `metadata.requires.bins` 中声明 CLI 的 skill，需要提供已核实的 CLI 名称、完整版本及匹配的上游 Git ref。sm 在登记、检查和更新时检查已安装 CLI 版本；通用更新流程暂不支持声明多个 CLI。
 
 ```powershell
@@ -141,12 +150,12 @@ CLI 与 ref 的对应关系来自上游声明或手工登记。仅在正文提�
 
 ### 联动升级 CLI 与 skill
 
-`sm update NAME --agent codex,claude --json` 在核实全局 CLI 和更高版本的映射后，返回 `cliUpgrade` 提示。加 `--with-cli` 才将 CLI 升级纳入审批。要选择具体的映射版本，可再指定 `--cli-version VERSION`。
+`sm update NAME --agent 'codex,claude' --json` 在核实全局 CLI 和更高版本的映射后，返回 `cliUpgrade` 提示。加 `--with-cli` 才将 CLI 升级纳入审批。要选择具体的映射版本，可再指定 `--cli-version VERSION`。
 
 ```powershell
 sm map-cli NAME --source OWNER/REPO --package @scope/cli --bin tool --cli-version 2.0.0 --ref v2.0.0 --apply
-sm update NAME --agent codex,claude --with-cli --json
-sm update NAME --agent codex,claude --with-cli --apply
+sm update NAME --agent 'codex,claude' --with-cli --json
+sm update NAME --agent 'codex,claude' --with-cli --apply
 ```
 
 维护者可以在跟踪仓库默认分支的 `SKILL.md` 同级添加 `sm-cli-versions.json`，其中包含 `version: 1`、`package`、`bin` 和 `versions` 数组。每条记录指定确切 CLI `version`、skill Git `ref` 以及完整 Git `commit`。请在添加声明前核实对应的 skill 提交。
