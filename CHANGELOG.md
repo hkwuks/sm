@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0 — 2026-12-13
+
+- Partition agent targets, installed skills, and CLI bindings by environment while sharing source information and local skill content. Explicitly preview and back up migration from the version 1 manifest; retain unassigned agents for later import.
+- Default to each agent's user-level skills directory, including `~/.codex/skills` for Codex, with explicit Vercel and custom targets still available.
+- Deduplicate and compress backup content with independently restorable records and previewable export, compaction, removal, and cleanup. Preserve legacy backups containing NTFS alternate data streams.
+- Isolate unavailable agents where safe, report partial JSON inventory through exit status, and preserve another environment's skill version during CLI-linked updates.
+
+Breaking change: version 2 manifests require the new sm version. Older sm versions cannot read them. WSL host validation remains to be completed on the target machine.
+
 ## 0.0.6 — 2026-12-13
 
 - Explicitly adopt CLI-owned Lark and agent-browser skills while preserving and identifying local changes; share compatible copies and detect later external modifications.
