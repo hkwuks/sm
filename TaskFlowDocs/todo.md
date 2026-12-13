@@ -96,14 +96,7 @@
 ## 将 sm 其余管理命令统一为面向 Agent 的直接调用
 
 - ID: TF-20261213-1e588e
-- Status: in_progress
-- Priority: normal
-- Owner: Unknown
-- Source: 用户要求在 adopt/share 合并后继续设计和实现其余管理命令。直接参数、JSON 预览、宿主审批和普通终端同用真实事务，最后共享内容单独确认。本任务继续开发，发布由用户另行指示。
-- Kind: capability
-- Added: 2026-12-13
-- Updated: 2026-12-13
+- Status: done
 - Goal: 将 sm 其余管理命令统一为面向 Agent 的直接调用
-- Task: `TaskFlowDocs/2026-12-13-direct-management-commands/`
-- Initial files: plan.md=f123204a78c84a1ea23299b2597e0b004671a16f37ef06896e7542fdc7c5f4e1 prd.md=6ecb062a7f780400f1380f8811e1e9006a9c9ccdf68bdad42a8532eef127b352 spec.md=ea35385b502e94a3c3ab3ee17abbf79a65951c75a7a9a8fca72c81c02d45126d
-- Next action: Windows 与成品包验收完成，待用户审查后再决定草稿 PR 和归档；发布另行授权。
+- Task: `TaskFlowDocs/achieved/2026-12-13-direct-management-commands/`
+- Next action: None — completed and archived.

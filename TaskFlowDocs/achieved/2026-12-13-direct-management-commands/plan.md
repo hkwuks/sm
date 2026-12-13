@@ -1,6 +1,6 @@
 # Plan — 将 sm 其余管理命令统一为面向 Agent 的直接调用
 > Task version: v1
-> Status: checking
+> Status: completed
 
 ## Spec Pointers
 
