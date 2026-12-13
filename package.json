@@ -13,7 +13,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test dist/skillmgr.test.mjs dist/targets.test.mjs",
+    "test": "npm run build && node --test dist/skillmgr.test.mjs dist/targets.test.mjs dist/backups.test.mjs dist/environments.test.mjs",
     "prepack": "npm run build && node dist/packaging.mjs prepare",
     "verify:package": "node src/packaging.mts verify"
   },
@@ -24,6 +24,8 @@
   },
   "files": [
     "dist/skillmgr.mjs",
+    "dist/backups.mjs",
+    "dist/environments.mjs",
     "dist/cli-packages.mjs",
     "dist/targets.mjs",
     "dist/ownership.mjs",

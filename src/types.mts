@@ -42,6 +42,7 @@ export interface Manifest {
   targets?: Record<string, TargetRecord>;
   groups?: Record<string, SharedGroup>;
   cliMappings?: CliMapping[];
+  revision?: string | null;
 }
 export interface ChangeOptions {
   review?: (state: Record<string, unknown>) => void;

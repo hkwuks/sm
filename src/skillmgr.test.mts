@@ -1,4 +1,5 @@
 import { adopt, applyInteractive, manageBatch, mapCli, remove as removeSkill, saveManifest, share, syncCliGroup } from './skillmgr.mjs';
+import { exportBackup } from './backups.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -16,6 +17,9 @@ async function fixture(t: TestContext) {
   t.after(() => fs.rm(base, {recursive:true, force:true}));
   const root = path.join(base, 'repo'), source = path.join(base, 'source', 'demo');
   for (const agent of ['codex','claude','dsh','opencode']) await fs.mkdir(path.join(root, agent, 'skills'), {recursive:true});
+  const targets: Record<string, {kind:'custom'; directory:string; resolved:string}> = {};
+  for (const agent of ['codex','claude','dsh','opencode']) { const directory=await fs.realpath(path.join(root,agent,'skills')); targets[agent]={kind:'custom',directory,resolved:directory}; }
+  await saveManifest(root,{version:1,entries:{},targets});
   await fs.mkdir(source, {recursive:true});
   await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test skill\n---\nversion one\n');
   await fs.mkdir(path.join(source,'scripts'));
@@ -239,7 +243,7 @@ test('tampered shared directory metadata and unexpected target are rejected', as
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   const manifest=await readManifest(root);
   manifest.entries.codex.demo.sharedDir='../outside';
-  await fs.writeFile(path.join(root,'skill-manager','manifest.json'),JSON.stringify(manifest));
+  await saveManifest(root,manifest);
   await assert.rejects(update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true}),/共享记录无效/);
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
 });
@@ -267,7 +271,7 @@ test('conflicting group directory records cannot update another group', async t 
   const a=manifest.entries.codex.demo, b=manifest.entries.claude.demo;
   assert.ok(a.sharedKey && b.sharedKey && manifest.groups);
   manifest.groups[b.sharedKey].directory=manifest.groups[a.sharedKey].directory;
-  await fs.writeFile(path.join(root,'skill-manager','manifest.json'),JSON.stringify(manifest));
+  await saveManifest(root,manifest);
   await assert.rejects(update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true}),/多个来源占用/);
   assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version one/);
 });
@@ -367,8 +371,10 @@ test('copy removal and cancellation preserve unrelated data and save a backup', 
   await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});
   const dirs=await fs.readdir(path.join(root,'skill-manager','backups')); assert.equal(dirs.length,1);
   const backup=path.join(root,'skill-manager','backups',dirs[0]);
-  assert.match(await fs.readFile(path.join(backup,'item-1','SKILL.md'),'utf8'),/version one/);
-  assert.equal(await fs.readFile(path.join(backup,'manifest.json'),'utf8'),JSON.stringify(JSON.parse(before),null,2)+'\n');
+  const restored=path.join(root,'restored-backup');
+  await exportBackup(root,path.basename(backup),restored,{apply:true});
+  assert.match(await fs.readFile(path.join(restored,'item-1','SKILL.md'),'utf8'),/version one/);
+  assert.equal(await fs.readFile(path.join(restored,'manifest.json'),'utf8'),JSON.stringify(JSON.parse(before),null,2)+'\n');
 });
 
 test('remove does not take over unregistered skill directories', async t => {
@@ -802,8 +808,9 @@ test('batch rollback restores originals and manifest after a persisted save repo
     throw Error('injected persisted save failure');
   };
   const options={source,mode:'copy' as const,apply:true,fetch,log:()=>{}};
+  const initialManifest=await fs.readFile(manifest,'utf8');
   await assert.rejects(manageBatch(root,'install',name,selected,{...options,save}),/injected persisted save failure/);
-  await assert.rejects(fs.lstat(manifest),{code:'ENOENT'});
+  assert.equal(await fs.readFile(manifest,'utf8'),initialManifest);
   for (const agent of selected) await assert.rejects(fs.lstat(dest(agent)),{code:'ENOENT'});
   await manageBatch(root,'install',name,selected,options);
   const before=await fs.readFile(manifest,'utf8');
@@ -932,10 +939,12 @@ test('explicit CLI takeover preserves local changes, shares identical copies and
   const applied=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,replaceLocal:true});
   assert.ok('backup' in applied);
   const backup=applied.backup;
-  const records=JSON.parse(await fs.readFile(path.join(backup,'paths.json'),'utf8'));
+  const restored=path.join(root,'restored-local');
+  await exportBackup(root,path.basename(backup),restored,{apply:true});
+  const records=JSON.parse(await fs.readFile(path.join(restored,'paths.json'),'utf8'));
   const saved=records.find((item:{path:string})=>item.path.endsWith(path.join('store','lark-doc')));
   assert.ok(saved);
-  assert.deepEqual(await snapshot(path.join(backup,saved.copy)),before);
+  assert.deepEqual(await snapshot(path.join(restored,saved.copy)),before);
   assert.deepEqual(await snapshot(await fs.realpath(codex)),await snapshot(source));
   const after=await readManifest(root);
   assert.equal(after.entries.codex['lark-doc'].localChanges,undefined);
@@ -1003,4 +1012,65 @@ test('CLI group sync validates all consumers and rolls back skill trees and CLI 
     assert.equal(after.entries[agent][name].cli?.version,'1.0.1');
     assert.match(await fs.readFile(path.join(root,agent,'skills',name,'SKILL.md'),'utf8'),/upstream new/);
   }
+});
+
+
+test('CLI group update forks a shared version used by another environment and rolls back on failure',async t=>{
+  const {root,source,base}=await fixture(t),name='lark-one',agent='codex',oldCommit='1'.repeat(40),newCommit='2'.repeat(40);
+  const dest=path.join(root,agent,'skills',name),remote=path.join(base,'remote-group');
+  await fs.cp(source,dest,{recursive:true});await fs.mkdir(remote);await fs.cp(source,path.join(remote,name),{recursive:true});
+  await fs.appendFile(path.join(remote,name,'SKILL.md'),'new remote\n');
+  const setup={fetch:async()=>({dir:source,commit:oldCommit}),log:()=>{},ref:'v1',cli:'lark-cli',cliVersion:'1.0.0',getVersion:async()=> '1.0.0',apply:true,takeover:true};
+  await adopt(root,name,[agent],'larksuite/cli',setup);await share(root,name,[agent],setup);
+  const oldStore=await fs.realpath(dest),docFile=path.join(root,'skill-manager','manifest.json');
+  const doc=JSON.parse(await fs.readFile(docFile,'utf8')),local=Object.values(doc.environments)[0] as {entries:Record<string,Record<string,SkillEntry>>};
+  const foreignEntry=structuredClone(local.entries.codex[name]);
+  doc.environments.remote={identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{claude:{kind:'custom',directory:'/home/user/.claude/skills',resolved:'/home/user/.claude/skills'}},entries:{claude:{[name]:foreignEntry}}};
+  await fs.writeFile(docFile,JSON.stringify(doc,null,2)+'\n');
+  const before=await fs.readFile(docFile,'utf8');let version='1.0.0';
+  const cliOps:import('./cli-packages.mjs').CliPackageOps={
+    locate:async(packageName,bin)=>({manager:'pnpm',command:'pnpm',packageName,bin,version,binPath:'/prefix/lark-cli',binDirectory:'/prefix',packageDirectory:'/prefix/pkg',registry:'https://registry.npmjs.org/'}),
+    release:async(_installation,v)=>({version:v,integrity:'sha512-'+v,binPath:'bin/lark-cli'}),
+    version:async()=>version,install:async(_installation,release)=>{version=release.version;},
+  };
+  const opts={source:'larksuite/cli',packageName:'@larksuite/cli',version:'1.0.1',ref:'v1.0.1',cliOps,loadGroup:async()=>({directory:remote,commit:newCommit}),log:()=>{},replaceLocal:true};
+  await assert.rejects(syncCliGroup(root,'lark-cli',[agent],{...opts,apply:true,save:async(r,m)=>{await saveManifest(r,m);throw Error('injected fork failure')}}),/injected fork failure/);
+  assert.equal(version,'1.0.0');assert.equal(await fs.readFile(docFile,'utf8'),before);assert.equal(await fs.realpath(dest),oldStore);
+  await syncCliGroup(root,'lark-cli',[agent],{...opts,apply:true});
+  const current=JSON.parse(await fs.readFile(docFile,'utf8')) as import('./environments.mjs').EnvironmentManifest;
+  const updated=Object.values(current.environments).find(x=>x.identity.host!=='other-machine');assert.ok(updated);
+  assert.equal(version,'1.0.1');assert.notEqual(await fs.realpath(dest),oldStore);
+  assert.match(await fs.readFile(path.join(dest,'SKILL.md'),'utf8'),/new remote/);
+  assert.doesNotMatch(await fs.readFile(path.join(oldStore,'SKILL.md'),'utf8'),/new remote/);
+  assert.equal(current.environments.remote.entries.claude[name].sharedKey,foreignEntry.sharedKey);
+  assert.notEqual(updated.entries.codex[name].sharedKey,foreignEntry.sharedKey);
+  assert.ok(current.groups[foreignEntry.sharedKey!]);
+});
+
+
+test('single CLI linked update forks another environment version and restores both sides after failure',async t=>{
+  const {root,source,dest,base}=await fixture(t),oldCommit='1'.repeat(40),newCommit='2'.repeat(40),candidate=path.join(base,'candidate');
+  await fs.cp(source,candidate,{recursive:true});await fs.appendFile(path.join(candidate,'SKILL.md'),'next version\n');
+  const fetch:import('./types.mjs').FetchSkill=async entry=>entry.ref==='v2'?{dir:candidate,commit:newCommit}:{dir:source,commit:oldCommit};
+  let version='1.0.0';const cliOps:import('./cli-packages.mjs').CliPackageOps={
+    locate:async(packageName,bin)=>({manager:'pnpm',command:'pnpm',packageName,bin,version,binPath:'/prefix/demo',binDirectory:'/prefix',packageDirectory:'/prefix/pkg',registry:'https://registry.npmjs.org/'}),
+    release:async(_installation,v)=>({version:v,integrity:'sha512-'+v,binPath:'bin/demo'}),version:async()=>version,install:async(_installation,r)=>{version=r.version;},
+  };
+  const opts={fetch,getVersion:async()=>version,log:()=>{}};
+  await register(root,'codex','demo','owner/repo',{mode:'shared',ref:'v1',cli:'linked-demo',cliVersion:version,getVersion:opts.getVersion},fetch);
+  await update(root,'codex','demo',{...opts,apply:true,confirm:async()=>true});
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'linked-fixture',bin:'linked-demo',version:'2.0.0',ref:'v2'},{apply:true,fetch,log:()=>{}});
+  const oldStore=await fs.realpath(dest('codex')),file=path.join(root,'skill-manager','manifest.json'),doc=JSON.parse(await fs.readFile(file,'utf8'));
+  const local=Object.values(doc.environments)[0] as {entries:Record<string,Record<string,SkillEntry>>},foreign=structuredClone(local.entries.codex.demo);
+  doc.environments.remote={identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{claude:{kind:'custom',directory:'/home/user/.claude/skills',resolved:'/home/user/.claude/skills'}},entries:{claude:{demo:foreign}}};
+  await fs.writeFile(file,JSON.stringify(doc,null,2)+'\n');const before=await fs.readFile(file,'utf8');
+  const linked={...opts,cliOps,withCli:true};
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{...linked,apply:true,save:async(r,m)=>{await saveManifest(r,m);throw Error('injected fork failure')}}),/injected fork failure/);
+  assert.equal(version,'1.0.0');assert.equal(await fs.readFile(file,'utf8'),before);assert.equal(await fs.realpath(dest('codex')),oldStore);
+  await manageBatch(root,'update','demo',['codex'],{...linked,apply:true});
+  assert.equal(version,'2.0.0');assert.notEqual(await fs.realpath(dest('codex')),oldStore);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/next version/);
+  assert.doesNotMatch(await fs.readFile(path.join(oldStore,'SKILL.md'),'utf8'),/next version/);
+  const after=JSON.parse(await fs.readFile(file,'utf8'));assert.equal(after.environments.remote.entries.claude.demo.sharedKey,foreign.sharedKey);
+  assert.ok(after.groups[foreign.sharedKey!]);
 });
