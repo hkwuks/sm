@@ -1,6 +1,6 @@
 # Plan — 恢复各 Agent 默认 skills 目录
 > Task version: v1
-> Status: in_progress
+> Status: completed
 
 ## Spec Pointers
 
@@ -71,13 +71,15 @@
 - Files: 双语文档、项目 skill 和真实配置目录。
 - Implementation checklist:
   - [x] 隔离目录复验未知基线、原链接和未登记内容。
-  - [ ] 备份真实数据并逐 Agent 迁移验证。
+  - [x] 备份真实数据并迁移本机已使用的 Agent；按用户决定将 DSH 延后。
 - Acceptance: 完整内容可读取，路径可发现，原副本可从备份恢复。
 - Verification: 真实内容快照、链接、默认路径和 sm list。
 - Rollback: 用备份恢复目录及原清单。
-- Status: pending
+- Status: done
 
 ## Verification / Review
+
+- 2026-12-13 Step 2: Windows content and shared-link verification passed; DSH deferred.
 
 - 2026-12-13 Step 1: 64 tests and backup-derived isolated migration passed.
 
@@ -87,10 +89,22 @@
 
 - PR 验证：`npm ci --no-audit --no-fund`、`npm run typecheck`、`npm test`（64 passed）、`npm run verify:package`（隔离 npm/pnpm 安装通过）和 `npm audit --audit-level=high`（0 漏洞）通过。反转保留修改判断后，新增迁移测试按预期失败；恢复源码后重新构建。
 
+- Codex app-server `skills/list` 重新加载后可发现迁移的共享 skills；OpenCode 隔离夹具已验证默认发现行为。
+
 ## Change Log
 
 - 因 sm 0.0.4 在未知基线阻止用户要求的保留式迁移，登记本任务。
 
 ## Follow-ups
 
+- DSH 未安装，按用户决定暂不迁移。
+- Claude Code 全新会话的实际 skill 加载尚未单独验证；目录及文件已核对。
 - WSL 目标机器单独验收。
+
+## Todo Record
+
+Moved verbatim from the TODO entry by `hooks/archive`, grouped by the field each block followed.
+
+### `- Notes:`
+
+- 本机只做 Windows。Codex 的 .codex/skills 为 Junction，Claude 的 .claude/skills 为 SymbolicLink，均指向 LLMConfig。Codex 文档用户目录为 .agents/skills，OpenCode 也会扫描它，实际隔离须验收。DSH 默认位置须核实。

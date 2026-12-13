@@ -1,6 +1,6 @@
 # 恢复各 Agent 默认 skills 目录
 > Task version: v1
-> Status: in_progress
+> Status: completed
 
 ## Goal
 
