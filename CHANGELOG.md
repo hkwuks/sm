@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — 2026-12-13
+## 0.0.7 — 2026-12-13
 
 - Partition agent targets, installed skills, and CLI bindings by environment while sharing source information and local skill content. Explicitly preview and back up migration from the version 1 manifest; retain unassigned agents for later import.
 - Default to each agent's user-level skills directory, including `~/.codex/skills` for Codex, with explicit Vercel and custom targets still available.
