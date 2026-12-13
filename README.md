@@ -94,6 +94,8 @@ sm rm <skill> --agent codex --apply
 
 A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm. Removal applies to the selected registered agents. If another configured agent uses the same physical path, sm keeps that path. After the last reference is removed, shared files can be reviewed and cleaned up separately. Modified or unverifiable content stops the batch.
 
+To move managed files with unknown baselines or local edits without changing their contents, preview `sm target AGENT --path PATH --preserve-local --json`. Apply the same command after approval. sm retains the original baseline and backs up the moved contents.
+
 ## Agent and scripted use
 
 Writing commands preview by default. Add `--json` for the affected targets, status, and preview digest. Installation, update, and removal accept a comma-separated list of agents.

@@ -417,6 +417,56 @@ test('target migration refuses collisions and local edits before changes', async
   assert.equal(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),'local edit');
 });
 
+test('target migration can explicitly preserve unknown and modified baselines without replacing content', async t => {
+  const {root,source,fetch,dest}=await fixture(t);
+  const {configureTarget}=await import('./skillmgr.mjs');
+  await fs.cp(source,dest('codex'),{recursive:true});
+  await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'\nlocal change');
+  await register(root,'codex','demo','source',{mode:'copy'},fetch);
+  const before=(await readManifest(root)).entries.codex.demo;
+  assert.equal(before.baseline,null);
+  const target=path.join(root,'new-target');
+  await assert.rejects(configureTarget(root,'codex',{directory:target},{apply:true,confirm:async()=>true,fetch}),/本地有修改/);
+  const lines:string[]=[];
+  await configureTarget(root,'codex',{directory:target},{preserveLocal:true,apply:false,fetch,log:line=>lines.push(line)});
+  assert.ok(lines.some(line=>line.includes('保留原样')));
+  await assert.rejects(fs.lstat(target),{code:'ENOENT'});
+  await configureTarget(root,'codex',{directory:target},{preserveLocal:true,apply:true,confirm:async()=>true,fetch});
+  assert.match(await fs.readFile(path.join(target,'demo','SKILL.md'),'utf8'),/local change/);
+  assert.equal((await readManifest(root)).entries.codex.demo.baseline,null);
+  assert.ok((await fs.readdir(path.join(root,'skill-manager','backups'))).length);
+  await assert.rejects(update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true}),/基线未知或本地有修改/);
+});
+
+test('target preserve-local CLI refuses stale approval and restores after failed manifest save', async t => {
+  const {root,source,fetch,dest}=await fixture(t);
+  const {configureTarget}=await import('./skillmgr.mjs');
+  await fs.cp(source,dest('codex'),{recursive:true});
+  await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'\nprivate change');
+  await register(root,'codex','demo','source',{mode:'copy'},fetch);
+  const target=path.join(root,'new-target');
+  const before=await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8');
+  await assert.rejects(configureTarget(root,'codex',{directory:target},{
+    preserveLocal:true,apply:true,fetch,confirm:async()=>true,
+    save:async()=>{throw Error('forced failure');},
+  }),/forced failure/);
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),before);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/private change/);
+  await assert.rejects(fs.lstat(path.join(target,'demo')),{code:'ENOENT'});
+  const exec=promisify(execFile), bin=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url));
+  const args=['target','codex','--path',target,'--preserve-local','--root',root,'--json'];
+  const preview=JSON.parse((await exec(process.execPath,[bin,...args])).stdout);
+  assert.equal(preview.status,'preview');
+  await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'\nchanged after preview');
+  await assert.rejects(exec(process.execPath,[bin,...args,'--apply','--expect',preview.planId]),error=>{
+    if (!(error instanceof Error) || !('stdout' in error) || typeof error.stdout !== 'string') return false;
+    return JSON.parse(error.stdout).code==='STALE_PLAN';
+  });
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),before);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/changed after preview/);
+  await assert.rejects(fs.lstat(path.join(target,'demo')),{code:'ENOENT'});
+});
+
 test('target migration rolls back copies and junctions if saving fails', async t => {
   const {root,fetch,dest}=await fixture(t); const {configureTarget}=await import('./skillmgr.mjs');
   await register(root,'codex','demo','source',{},fetch); await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
