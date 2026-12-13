@@ -92,9 +92,9 @@ async function verifyPackage(archive?: string) {
       const version = await exec(process.execPath, [cli, '--version'], { cwd: directory, env });
       if (version.stdout.trim() !== manifest.version) throw Error('Packaged CLI did not report its version.');
       const configHome = path.join(directory, 'config');
-      const runCli = (args: string[]) => exec(process.execPath, [cli, ...args], {
+      const runCli = (args: string[], extraEnv: NodeJS.ProcessEnv = {}) => exec(process.execPath, [cli, ...args], {
         cwd: directory,
-        env: { ...env, SKILLMGR_CONFIG_HOME: configHome },
+        env: { ...env, SKILLMGR_CONFIG_HOME: configHome, ...extraEnv },
       });
       const preview = await runCli(['init', '--root', directory, '--json']);
       const result = JSON.parse(preview.stdout);
@@ -109,6 +109,13 @@ async function verifyPackage(archive?: string) {
         await mkdir(folder,{recursive:true});
         await writeFile(path.join(folder,'SKILL.md'),skill);
       }
+      const configure = async (agent: string) => {
+        const args=['target',agent,'--path',path.join(directory,agent,'skills'),'--root',directory,'--json'];
+        const preview=JSON.parse((await runCli(args)).stdout);
+        assert.equal(preview.status,'preview');
+        assert.equal(JSON.parse((await runCli([...args,'--apply','--expect',preview.planId])).stdout).status,'applied');
+      };
+      await configure('codex');
       const adopt = ['adopt','sm-pack-check','--source',source,'--agent','codex','--root',directory,'--json'];
       const proposed = JSON.parse((await runCli(adopt)).stdout);
       assert.equal(proposed.status,'preview');
@@ -118,14 +125,31 @@ async function verifyPackage(archive?: string) {
       assert.equal(shared.status,'preview');
       assert.equal(JSON.parse((await runCli([...share,'--apply','--expect',shared.planId])).stdout).status,'applied');
       assert.equal(await realpath(target),await realpath(path.join(directory,'skill-manager','store','sm-pack-check')));
-      for (const agent of ['claude','dsh']) await mkdir(path.join(directory,agent,'skills'),{recursive:true});
+      for (const agent of ['claude','dsh']) { await mkdir(path.join(directory,agent,'skills'),{recursive:true}); await configure(agent); }
       const extra = ['install','sm-pack-check','--source',source,'--agent','claude,dsh','--root',directory,'--json'];
       const installation = JSON.parse((await runCli(extra)).stdout);
       assert.equal(installation.status,'preview');
       assert.equal(JSON.parse((await runCli([...extra,'--apply','--expect',installation.planId])).stdout).status,'applied');
       assert.equal(await realpath(path.join(directory,'claude','skills','sm-pack-check')),await realpath(target));
       assert.equal(await realpath(path.join(directory,'dsh','skills','sm-pack-check')),await realpath(target));
-      console.log(manager + ': packaged CLI uses tar ' + tar.version + ' and verified direct adoption, sharing and batch installation');
+      const secondDir=path.join(directory,'second-environment');await mkdir(secondDir);
+      const secondTarget=['target','codex','--path',secondDir,'--env','pack-second','--root',directory,'--json'];
+      const secondTargetPreview=JSON.parse((await runCli(secondTarget)).stdout);
+      assert.equal(JSON.parse((await runCli([...secondTarget,'--apply','--expect',secondTargetPreview.planId])).stdout).status,'applied');
+      const secondInstall=['install','sm-pack-check','--agent','codex','--env','pack-second','--root',directory,'--json'];
+      const secondPreview=JSON.parse((await runCli(secondInstall)).stdout);assert.equal(secondPreview.status,'preview');
+      assert.equal(JSON.parse((await runCli([...secondInstall,'--apply','--expect',secondPreview.planId])).stdout).status,'applied');
+      assert.equal(await realpath(path.join(secondDir,'sm-pack-check')),await realpath(target));
+      const profile=path.join(directory,'isolated-profile'),nativeRoot=path.join(directory,'native-root');
+      await mkdir(profile);await mkdir(nativeRoot);
+      const nativeEnv={USERPROFILE:profile,HOME:profile,CODEX_HOME:undefined};
+      const nativeArgs=['install','sm-pack-check','--source',source,'--agent','codex','--root',nativeRoot,'--json'];
+      const nativeTarget=path.join(profile,'.codex','skills','sm-pack-check');
+      const nativePreview=JSON.parse((await runCli(nativeArgs,nativeEnv)).stdout);assert.equal(nativePreview.status,'preview');
+      await assert.rejects(access(nativeTarget),{code:'ENOENT'});
+      assert.equal(JSON.parse((await runCli([...nativeArgs,'--apply','--expect',nativePreview.planId],nativeEnv)).stdout).status,'applied');
+      assert.equal(await realpath(nativeTarget),await realpath(path.join(nativeRoot,'skill-manager','store','sm-pack-check')));
+      console.log(manager + ': packaged CLI uses tar ' + tar.version + ' and verified user defaults, adoption, sharing, batch installation and environment isolation');
     }
   } finally {
     await rm(scratch, { recursive: true, force: true });

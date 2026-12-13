@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import {defaultDirectory, targetRecord, verifyTarget, overlappingTargets} from './targets.mjs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
+import {defaultDirectory, userDirectory, targetRecord, verifyTarget, overlappingTargets} from './targets.mjs';
 import {configureTarget, readManifest, targetPath} from './skillmgr.mjs';
 
 test('Vercel defaults resolve project and global using authoritative definitions', () => {
@@ -78,19 +81,102 @@ test('nested target and manager state directories are rejected', async t => {
   await assert.rejects(configureTarget(root,'claude',{directory:path.join(target,'nested')}),/互相嵌套/);
   await assert.rejects(configureTarget(root,'claude',{directory:path.join(root,'skill-manager','store')}),/状态目录重叠/);
 });
-test('overlaps include a configured path and an existing legacy agent directory', async t => {
+test('overlaps include two explicitly configured targets', async t => {
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-legacy-overlap-')); t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const {configureTarget,readManifest,effectiveOverlaps}=await import('./skillmgr.mjs');
   const dir=path.join(root,'claude','skills'); await fs.mkdir(dir,{recursive:true});
+  await configureTarget(root,'claude',{directory:dir});
   await configureTarget(root,'codex',{directory:dir});
   assert.deepEqual(await effectiveOverlaps(root,await readManifest(root)),[['codex','claude',await fs.realpath(dir)]]);
 });
 
-test('overlaps resolve the physical path when the root is an alias', async t => {
+test('configured overlaps resolve the physical path when the root is an alias', async t => {
   const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-alias-overlap-')); t.after(()=>fs.rm(base,{recursive:true,force:true}));
   const root=path.join(base,'root'), alias=path.join(base,'alias'), dir=path.join(root,'claude','skills');
   await fs.mkdir(dir,{recursive:true}); await fs.symlink(root,alias,'junction');
   const {configureTarget,readManifest,effectiveOverlaps}=await import('./skillmgr.mjs');
+  await configureTarget(alias,'claude',{directory:dir});
   await configureTarget(alias,'codex',{directory:dir});
   assert.deepEqual(await effectiveOverlaps(alias,await readManifest(alias)),[['codex','claude',await fs.realpath(dir)]]);
+});
+
+
+test('user-level defaults use each agent directory and honor agent-specific configuration', async () => {
+  const win='C:\\Users\\sample',linux='/home/sample';
+  assert.equal(userDirectory('codex','win32',{},win),'C:\\Users\\sample\\.codex\\skills');
+  assert.equal(userDirectory('claude','win32',{},win),'C:\\Users\\sample\\.claude\\skills');
+  assert.equal(userDirectory('opencode','win32',{},win),'C:\\Users\\sample\\.config\\opencode\\skills');
+  assert.equal(userDirectory('codex','linux',{},linux),'/home/sample/.codex/skills');
+  assert.equal(userDirectory('claude','linux',{},linux),'/home/sample/.claude/skills');
+  assert.equal(userDirectory('opencode','linux',{},linux),'/home/sample/.config/opencode/skills');
+  assert.equal(userDirectory('codex','linux',{CODEX_HOME:'/custom/codex'},linux),'/custom/codex/skills');
+  assert.equal(userDirectory('opencode','linux',{XDG_CONFIG_HOME:'/custom/config'},linux),'/custom/config/opencode/skills');
+  assert.throws(()=>userDirectory('codex','linux',{CODEX_HOME:'relative'},linux),/绝对路径/);
+  assert.throws(()=>userDirectory('dsh','linux',{},linux,[]),/没有已知/);
+  const shared=[{id:'one',projectSkillsDir:'.agents/skills',globalSkillsDir:'/home/sample/.agents/skills'}, {id:'two',projectSkillsDir:'.agents/skills',globalSkillsDir:'/home/sample/.agents/skills'}];
+  assert.throws(()=>userDirectory('one','linux',{},linux,shared),/被多个 Agent 共用/);
+  assert.equal(defaultDirectory('one','global',null,shared),path.resolve('/home/sample/.agents/skills'));
+  const record=await targetRecord('codex',{});
+  assert.equal(record.scope,'user');
+  assert.equal(record.directory,userDirectory('codex'));
+});
+
+test('fresh installation defaults to the user target and leaves preview read-only', {skip:process.platform!=='win32'}, async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-user-install-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'root'),source=path.join(base,'source','demo'),profile=path.join(base,'profile');
+  await fs.mkdir(root);await fs.mkdir(source,{recursive:true});await fs.mkdir(profile);
+  await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: isolated test\n---\nhello\n');
+  const bin=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)), exec=promisify(execFile), env={...process.env,USERPROFILE:profile,HOME:profile,CODEX_HOME:undefined};
+  const args=['install','demo','--source',source,'--agent','codex','--root',root,'--json'];
+  const run=async(extra:string[]=[])=>JSON.parse((await exec(process.execPath,[bin,...args,...extra],{env})).stdout);
+  const expected=path.join(profile,'.codex','skills');
+  const preview=await run();assert.equal(preview.status,'preview');
+  await assert.rejects(fs.stat(expected),{code:'ENOENT'});
+  assert.equal((await run(['--apply','--expect',preview.planId])).status,'applied');
+  assert.equal((await readManifest(root)).targets?.codex.directory,expected);
+  assert.match(await fs.readFile(path.join(expected,'demo','SKILL.md'),'utf8'),/isolated test/);
+});
+
+test('JSON list reports unavailable configured agents with a nonzero partial-result status', async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-list-status-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const dir=path.join(root,'codex');await fs.mkdir(dir);
+  await configureTarget(root,'codex',{directory:dir});
+  await configureTarget(root,'claude',{directory:path.join(root,'missing-claude')});
+  const bin=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  await assert.rejects(exec(process.execPath,[bin,'list','--root',root,'--json']), (e:unknown)=>{
+    if (!(e instanceof Error) || !('code' in e) || !('stdout' in e) || typeof e.stdout!=='string')return false;
+    assert.equal(e.code,2);const rows=JSON.parse(e.stdout).data;
+    assert.ok(rows.some((r:{agent:string;status:string})=>r.agent==='claude'&&r.status==='unavailable'));
+    assert.ok(!rows.some((r:{agent:string})=>r.agent==='dsh'));
+    return true;
+  });
+});
+
+
+test('unavailable unrelated targets do not block another agent, and are reported by targets JSON',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-unavailable-peer-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const dir=path.join(root,'codex'),source=path.join(root,'source');await fs.mkdir(dir);await fs.mkdir(source);
+  await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test\n---\nhello\n');
+  await configureTarget(root,'codex',{directory:dir});
+  const {saveManifest,register,update}=await import('./skillmgr.mjs'),data=await readManifest(root);
+  data.targets!.opencode={kind:'custom',directory:'not-absolute',resolved:'not-absolute'};await saveManifest(root,data);
+  await register(root,'codex','demo',source,{mode:'copy'},async()=>({dir:source,commit:null}));
+  await update(root,'codex','demo',{apply:true,confirm:async()=>true,fetch:async()=>({dir:source,commit:null})});
+  assert.equal(await fs.readFile(path.join(dir,'demo','SKILL.md'),'utf8'),'---\nname: demo\ndescription: test\n---\nhello\n');
+  const bin=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const checked=JSON.parse((await exec(process.execPath,[bin,'check','demo','--agent','codex','--root',root,'--json'])).stdout);
+  assert.equal(checked.data[0].result.status,'no-change');
+  await assert.rejects(exec(process.execPath,[bin,'targets','--root',root,'--json']), (e:unknown)=>{
+    if(!(e instanceof Error)||!('code' in e)||!('stdout' in e)||typeof e.stdout!=='string')return false;
+    assert.equal(e.code,2);const value=JSON.parse(e.stdout);assert.ok(value.data.unavailable.some((x:{agent:string})=>x.agent==='opencode'));return true;
+  });
+});
+
+
+test('agents JSON distinguishes the sm default from the Vercel global path',async()=>{
+  const bin=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const result=JSON.parse((await exec(process.execPath,[bin,'agents','--json'])).stdout);
+  const codex=result.data.find((item:{id:string})=>item.id==='codex');
+  assert.equal(codex.defaultScope,'user');assert.equal(codex.defaultSkillsDir,userDirectory('codex'));
+  assert.equal(codex.globalSkillsDir,defaultDirectory('codex','global'));
 });

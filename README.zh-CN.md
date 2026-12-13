@@ -56,15 +56,32 @@ sm
 通过菜单或命令配置目标。清单和共享内容位于状态根目录下的 `skill-manager/`。共享内容使用 `store/sm` 这样的可读目录；同名但来源或版本不同的 skill 会使用 `store/sm-2` 这样的后缀。不同 Agent 可以使用不同目录；共享链接或独立副本按登记的 skill 选择。如果多个 Agent 指向相同物理目录，sm 会提示重合。共享更新显示的是已登记引用，可能不包含外部链接。
 
 ```powershell
+sm target codex --apply  # 用户级默认目录：~/.codex/skills
 sm target codex --path 'D:\MySkills\codex\skills' --apply
-sm target claude --scope global --apply
+sm target claude --apply  # 用户级默认目录：~/.claude/skills
+sm target codex --scope global --apply  # Vercel 用户级默认目录：~/.agents/skills
 sm target codex --scope project --project 'D:\MyProject' --apply
 # 已有受管理 skill 时，先预览，再确认备份并迁移
 sm target codex --path 'D:\NewSkills\codex\skills'
 sm target codex --path 'D:\NewSkills\codex\skills' --apply
 ```
 
-默认路径由已安装的 Vercel `skills` API 提供，运行 `sm agents` 查看支持的 ID。若目标路径包含符号链接或 Windows junction，sm 会记录其解析路径；目标发生变化时停止操作。
+新目标默认使用各 Agent 的用户级目录：Codex 为 `~/.codex/skills`，Claude Code 为 `~/.claude/skills`，OpenCode 为 `~/.config/opencode/skills`。设置 `CODEX_HOME` 和 `XDG_CONFIG_HOME` 可分别覆盖 Codex 和 OpenCode 的基础目录；现有目标不变。其他 Agent 使用 Vercel `skills` API 提供的独立用户级目录；未提供或多个 Agent 共用该默认目录时，需通过 `--path` 指定，或显式选择 `--scope global`。显式选择 `global` 或 `project` 时采用 Vercel 默认目录，可能与 sm 的用户级默认目录不同；运行 `sm agents --json`，其中 `defaultSkillsDir` 是 sm 默认目录，`globalSkillsDir` 是 Vercel 的用户级目录。若目标路径包含符号链接或 Windows junction，sm 会记录其解析路径；目标发生变化时停止操作。
+
+## 多环境
+
+不同机器和操作系统分别记录 Agent 目标、已安装条目及 CLI 绑定。环境名根据主机、操作系统和 WSL 发行版自动生成，也可通过 `--env NAME` 或 `SKM_ENV` 指定；多台机器主机名相同时应手动指定不同名称。同一状态根目录下的环境共用来源信息和本地共享存储；一侧存在的 Agent 不会自动出现在另一侧。
+
+```powershell
+sm envs --json
+sm migrate --json                              # 预览旧版清单迁移
+sm migrate --apply                             # 备份并迁移当前环境
+sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
+```
+
+迁移会保留不属于当前系统的旧条目和原始目标路径，标为待归属。导入只登记路径和条目，不安装 skill；完整旧清单保存在备份中。旧版 sm 无法读取迁移后的清单。不同仓库副本各有自己的文件，Git 同步由用户自行维护。
+
+共享内容更新会检查其他环境的登记。如果同一主机上的其他环境或待归属条目可能使用该内容但无法核实，写入会被阻止；仍有其他环境引用时不能清理共享内容。CLI 升级需要不同 skill 版本时，sm 保留其他环境使用的旧版本，为当前环境创建可读的新共享目录并更新链接；各环境的 CLI 在本地管理。
 
 ## 命令
 
@@ -133,6 +150,20 @@ sm share NAME --agent 'codex,claude' --json
 sm sync-cli lark-cli --source larksuite/cli --package '@larksuite/cli' --agent 'codex,claude' --cli-version 1.0.101 --ref v1.0.101 --replace-local --json
 ```
 
+## 备份
+
+sm 将备份文件内容压缩并按 SHA-256 去重；每次操作保留独立记录。每份备份的 `backup-index.json` 可查看文件路径；可以将原始的 `manifest.json`、`paths.json` 和文件导出到新的目录。文件权限和修改时间会在平台支持时恢复；原始创建时间记录在索引中，跨平台导出不一定能设置该时间。
+
+```powershell
+sm backups --json
+sm backup-export BACKUP_NAME --path 'D:\backup-export' --json
+sm backup-compact --json
+sm backup-rm BACKUP_NAME --json
+sm backup-gc --json
+```
+
+`backup-compact` 逐份校验并整理旧备份；整理后可通过导出查看原文件。`backup-rm` 只移除指定备份记录；`backup-gc` 会核对所有记录，另行预览并清理无引用的内容。应用方式与其他操作一致，默认不会自动过期删除。中断可能留下 `.sm-backup-*`、`.sm-compact-*`、`.sm-old-*` 或 `.sm-remove-*`，应先检查再处理。
+
 ## 关联 CLI 的技能
 
 部分 skill 必须与特定 CLI 版本匹配；不能假设 `SKILL.md` 中的版本号就证明两者对应。
@@ -163,7 +194,7 @@ sm update NAME --agent 'codex,claude' --with-cli --apply
 sm 核对 PATH 上实际提供命令的全局 npm 或 pnpm 包、注册表元数据，以及同一命令的其他 skill 绑定。预览列出确切的安装和回退参数。skill 写入失败时，会在同次审批内尝试恢复原包版本并报告两侧实际状态。项目依赖和生命周期脚本的额外副作用超出本功能的恢复范围。
 
 > [!WARNING]
-> 当前依赖 `skills@1.10.1` 使用的 `tar` 版本存在高危安全公告。请使用可信来源，并在安装 skill 前关注上游修复状态。
+> 发布包内的 `skills` 使用经过安装包检查验证的已修复 `tar` 版本。
 
 ## 数据保护与恢复
 
@@ -188,3 +219,7 @@ npm pack --dry-run
 ```
 
 参见 [CONTRIBUTING.md](CONTRIBUTING.md)、[CODE_STYLE.md](CODE_STYLE.md) 和 [RELEASE.md](RELEASE.md)。卸载已发布的包：`npm uninstall -g @hkwuks/sm`。
+
+包含 NTFS 附加数据流的 Windows 旧备份会在整理时跳过；可能丢失这些数据的备份创建或导出会被阻止。
+
+`sm list --json` 遇到已配置或已登记的 Agent 不可用时返回退出码 2；JSON 仍包含其他结果和 `unavailable` 行。未配置且目录不存在的 Agent 不会被当作故障。

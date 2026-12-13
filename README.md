@@ -18,7 +18,7 @@
 
 ## Why sm?
 
-- **Per-agent targets.** Use a custom directory or a supported Vercel `skills` project/global default. A custom target must also be configured in the agent itself.
+- **Per-agent targets.** Use an Agent user directory, a custom directory, or a supported Vercel `skills` project/global default. A custom target must also be configured in the agent itself.
 - **Shared or independent.** Share one copy with links by default, or select an independent copy for an agent. Agents that use the same physical directory cannot have independent versions there.
 - **Preview first.** Registering a source does not modify an installed skill. Updates show a diff and require confirmation before writing.
 - **Protect local work.** Unknown baselines, local changes, conflicting targets, changed link destinations, and skills tracked by Vercel lockfiles prevent automatic takeover or overwrite.
@@ -56,15 +56,32 @@ On Windows, use a path such as `D:\MySkills` for `--root`. If PowerShell blocks 
 Choose targets from the menu or configure them directly. The manifest and shared store live in `skill-manager/` under the state root. Shared content uses readable directories such as `store/sm`; another source or version with the same name gets a unique suffix such as `store/sm-2`. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap. Shared update reports cover registered references and may not include external links.
 
 ```sh
+sm target codex --apply  # user default: ~/.codex/skills
 sm target codex --path /absolute/path/to/codex/skills --apply
-sm target claude --scope global --apply
+sm target claude --apply  # user default: ~/.claude/skills
+sm target codex --scope global --apply  # Vercel user default: ~/.agents/skills
 sm target codex --scope project --project /absolute/path/to/project --apply
 # Existing managed skills: preview first, then confirm a backed-up migration
 sm target codex --path /new/path/to/codex/skills
 sm target codex --path /new/path/to/codex/skills --apply
 ```
 
-Default paths come from the installed Vercel `skills` API. Run `sm agents` to list supported IDs. For a target with a symlink or Windows junction, sm records its resolved path and stops if that destination changes.
+New targets default to each Agent’s user directory: Codex `~/.codex/skills`, Claude Code `~/.claude/skills`, and OpenCode `~/.config/opencode/skills`. The `CODEX_HOME` and `XDG_CONFIG_HOME` environment variables override the Codex and OpenCode base directories. Existing configured targets remain unchanged. For other agents, sm uses the user directory from the Vercel `skills` API when it is available and unique. If multiple agents have the same default path, configure `--path` or explicitly choose `--scope global`. The explicit `global` and `project` scopes use Vercel defaults, which may differ from sm’s user default. Run `sm agents --json` to see the sm default in `defaultSkillsDir` and the Vercel global default in `globalSkillsDir`. For a target with a symlink or Windows junction, sm records its resolved path and stops if that destination changes.
+
+## Environments
+
+Each machine and operating system has its own Agent targets, installed entries and CLI bindings. A readable environment name is derived from the host and operating system (and WSL distribution when applicable); use `--env NAME` or `SKM_ENV` to choose a name explicitly, including when multiple machines have the same hostname. Sources and the local shared store are common to environments in the same state root. An Agent present in one environment is not automatically installed in another.
+
+```sh
+sm envs --json
+sm migrate --json                         # preview a version 1 manifest migration
+sm migrate --apply                        # back up and migrate the current environment
+sm env-import dsh --path /absolute/path --json  # preview importing an unassigned legacy agent
+```
+
+Migration keeps old entries whose paths do not match the current platform as unassigned, including their original target paths. Importing only records the chosen path and entries; it does not install skills. The full previous manifest is saved in a backup. Version 1 clients cannot use the migrated manifest. Separate repository checkouts have separate files; Git synchronization remains the user's responsibility.
+
+Shared updates are checked against other registered environments. A shared write is blocked when another environment on the same host or an unassigned record may use the content and cannot be verified. Shared cleanup is blocked while any environment still references it. When a CLI upgrade needs a different skill version, sm keeps the other environment's old shared version and links the current environment to a new, readable store directory. Each environment's CLI is managed locally.
 
 ## Commands
 
@@ -133,6 +150,20 @@ For explicitly adopted CLI-owned shared skills, `sync-cli` previews and updates 
 sm sync-cli lark-cli --source larksuite/cli --package @larksuite/cli --agent 'codex,claude' --cli-version 1.0.101 --ref v1.0.101 --replace-local --json
 ```
 
+## Backups
+
+sm stores backup file contents as compressed, SHA-256-verified objects shared across independent backup records. Backup names and file paths remain readable in each `backup-index.json`; the original `manifest.json`, `paths.json` and files can be materialized into a new directory. File permissions and modification times are restored where supported. Original creation times are recorded in the index; portable export cannot set them on every platform.
+
+```sh
+sm backups --json
+sm backup-export BACKUP_NAME --path /absolute/new-directory --json
+sm backup-compact --json
+sm backup-rm BACKUP_NAME --json
+sm backup-gc --json
+```
+
+`backup-compact` verifies and converts legacy backup directories one by one. Export an optimized record to inspect its original files. `backup-rm` removes only the selected record; `backup-gc` separately previews and removes unreferenced content after checking all records. Apply with the usual approved command. No backup expires automatically. Interrupted operations may leave `.sm-backup-*`, `.sm-compact-*`, `.sm-old-*` or `.sm-remove-*` for inspection; do not discard them without checking.
+
 ## Skills tied to a CLI
 
 Some skills must match a specific CLI version. Do not assume a version in `SKILL.md` proves that relationship.
@@ -163,7 +194,7 @@ A maintainer can put `sm-cli-versions.json` next to `SKILL.md` in the tracked re
 sm checks the global npm or pnpm package providing the executable on PATH, the registry metadata, and other skills bound to that command. Review the exact upgrade and recovery commands in the preview. If the skill write fails, sm attempts to restore the previous package version under the same approval and reports the final CLI and skill states. Project dependencies and lifecycle script side effects are outside this recovery scope.
 
 > [!WARNING]
-> The current `skills@1.10.1` dependency uses a `tar` version with high-severity security advisories. Use trusted sources and review the upstream fix status before installing skills.
+> The published package bundles `skills` with the patched `tar` version verified by the package checks.
 
 ## Data protection and recovery
 
@@ -188,3 +219,7 @@ npm pack --dry-run
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_STYLE.md](CODE_STYLE.md), and [RELEASE.md](RELEASE.md). To uninstall the published package, run `npm uninstall -g @hkwuks/sm`.
+
+Windows backups containing NTFS alternate data streams are left untouched during compaction; creating or exporting a backup that would lose those streams is blocked.
+
+`sm list --json` exits with code 2 when a configured or registered agent is unavailable; the JSON still contains the available results and an `unavailable` row. Unconfigured agents with no detected directory are omitted.
