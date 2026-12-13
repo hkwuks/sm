@@ -92,3 +92,11 @@
 - Task: Not promoted.
 - Next action: 等待首批 adopt/share 合并并发布。用新版 sm 将已核实来源的 skills 切换到仓库跟踪和逐 skill 共享后，备份目录、链接与清单，验证各 Agent 原生全局加载路径及跨 Agent 重复加载，重建默认位置和逐 skill 链接并更新 sm 登记。保留独立 skill 与现有共享库，逐个 Agent 验收并保留恢复路径。
 - Notes: 本机只做 Windows。Codex 的 .codex/skills 为 Junction，Claude 的 .claude/skills 为 SymbolicLink，均指向 LLMConfig。Codex 文档用户目录为 .agents/skills，OpenCode 也会扫描它，实际隔离须验收。DSH 默认位置须核实。
+
+## 将 sm 其余管理命令统一为面向 Agent 的直接调用
+
+- ID: TF-20261213-1e588e
+- Status: done
+- Goal: 将 sm 其余管理命令统一为面向 Agent 的直接调用
+- Task: `TaskFlowDocs/achieved/2026-12-13-direct-management-commands/`
+- Next action: None — completed and archived.

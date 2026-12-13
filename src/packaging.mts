@@ -94,7 +94,7 @@ async function verifyPackage(archive?: string) {
         cwd: directory,
         env: { ...env, SKILLMGR_CONFIG_HOME: configHome },
       });
-      const preview = await runCli(['plan', 'init', '--root', directory, '--json']);
+      const preview = await runCli(['init', '--root', directory, '--json']);
       const result = JSON.parse(preview.stdout);
       assert.equal(result.status, 'preview');
       assert.equal(Object.hasOwn(result, 'receipt'), false);
@@ -116,7 +116,14 @@ async function verifyPackage(archive?: string) {
       assert.equal(shared.status,'preview');
       assert.equal(JSON.parse((await runCli([...share,'--apply','--expect',shared.planId])).stdout).status,'applied');
       assert.equal(await realpath(target),await realpath(path.join(directory,'skill-manager','store','sm-pack-check')));
-      console.log(manager + ': packaged CLI uses tar ' + tar.version + ' and verified direct adoption and sharing');
+      for (const agent of ['claude','dsh']) await mkdir(path.join(directory,agent,'skills'),{recursive:true});
+      const extra = ['install','sm-pack-check','--source',source,'--agent','claude,dsh','--root',directory,'--json'];
+      const installation = JSON.parse((await runCli(extra)).stdout);
+      assert.equal(installation.status,'preview');
+      assert.equal(JSON.parse((await runCli([...extra,'--apply','--expect',installation.planId])).stdout).status,'applied');
+      assert.equal(await realpath(path.join(directory,'claude','skills','sm-pack-check')),await realpath(target));
+      assert.equal(await realpath(path.join(directory,'dsh','skills','sm-pack-check')),await realpath(target));
+      console.log(manager + ': packaged CLI uses tar ' + tar.version + ' and verified direct adoption, sharing and batch installation');
     }
   } finally {
     await rm(scratch, { recursive: true, force: true });

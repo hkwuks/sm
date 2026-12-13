@@ -30,7 +30,7 @@ Requires Node.js **22.20 or newer** and access to npm:
 
 ```sh
 npm install -g @hkwuks/sm
-sm init --root /absolute/path/to/your/config
+sm init --root /absolute/path/to/your/config --apply
 sm
 ```
 
@@ -85,25 +85,28 @@ Default paths come from the installed Vercel `skills` API. Run `sm agents` to li
 For scripting or explicit selection:
 
 ```sh
-sm add-source <skill> <source> --agent codex --mode copy
+sm add-source <skill> <source> --agent codex --mode copy --apply
 sm diff <skill> --agent codex
 sm update <skill> --agent codex --apply
 sm rm <skill> --agent codex
 sm rm <skill> --agent codex --apply
 ```
 
-A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm. Removal is limited to the selected registered agent; if it shares the exact target directory with another configured agent, that path is retained. The last known shared reference has a separate prompt to remove the shared content, which defaults to retaining it. Modified or unverifiable content stops removal.
+A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm. Removal applies to the selected registered agents. If another configured agent uses the same physical path, sm keeps that path. After the last reference is removed, shared files can be reviewed and cleaned up separately. Modified or unverifiable content stops the batch.
 
 ## Agent and scripted use
 
-Run list, targets, find, detect, agents, check, and diff with `--json` to obtain machine-readable results. All writes can be previewed without a TTY. For example, an agent can run the first command to preview the update. Run the second in your own terminal to apply it:
+Writing commands preview by default. Add `--json` for the affected targets, status, and preview digest. Installation, update, and removal accept a comma-separated list of agents.
 
 ```sh
-sm plan update sm --agent claude --json
-sm update sm --agent claude --apply
+sm install NAME --source OWNER/REPO --agent codex,claude --json
+sm update NAME --agent codex,claude --json
+sm rm NAME --agent codex,claude --json
 ```
 
-The terminal command shows the current diff and waits for confirmation. If files, the source revision, ownership, or the target change while you review, run the command again for a fresh preview. The interactive menu uses the same workflow. To install a registered skill, use `sm install NAME --agent AGENT --apply`.
+`install --source` records the source and installs the files in one operation. To install an already registered skill, omit `--source`. Use `add-source` to register a source separately.
+
+For an approved host write, repeat the preview with the same arguments and add `--apply --expect PLAN_ID --json` using its `planId`. In a terminal, use `--apply` to review and confirm the batch there. If a target, source revision, installed file, or ownership changes, request a fresh preview. Use `sm purge DIRECTORY` to preview orphaned shared files and confirm that operation separately.
 
 ## Adopt and share existing skills
 
@@ -129,7 +132,7 @@ Some skills must match a specific CLI version. Do not assume a version in `SKILL
 - For other skills declaring `metadata.requires.bins`, provide the verified CLI name, exact version, and matching upstream Git ref. sm checks the installed CLI version during registration, checks, and updates. Multiple declared CLIs are not supported by this general update path.
 
 ```sh
-sm add-source <skill> <source> --agent codex --ref <git-ref> --cli <cli-name> --cli-version <exact-version>
+sm add-source <skill> <source> --agent codex --ref <git-ref> --cli <cli-name> --cli-version <exact-version> --apply
 ```
 
 The CLI-to-ref relationship must come from upstream documentation or the maintainer; sm does not infer it. CLI dependencies mentioned only in prose cannot be detected automatically. sm does not install or update the CLI.
@@ -139,16 +142,14 @@ The CLI-to-ref relationship must come from upstream documentation or the maintai
 
 ## Data protection and recovery
 
-sm does not traverse symlinks or junctions inside a skill. A directory lock prevents concurrent writes, and failed writes attempt to restore the old directory. Removal and migration save the manifest, original paths, link targets and directory contents under `skill-manager/backups/`; these backups can contain private data. A crash or power loss may leave `.skillmgr-old-*`, `.skillmgr-new-*`, `.sm-old-*`, `.sm-new-*`, `.sm-rm-*`, `.sm-move-*`, or `.skillmgr-lock`: first ensure no operation is running, then inspect the backup and retained paths before recovering anything. System directories, plugin caches, and unregistered skills are not automatically taken over. Do not put source credentials in URLs.
+sm does not traverse symlinks or junctions inside a skill. A directory lock prevents concurrent writes, and failed writes attempt to restore the old directory. Batch changes and migrations save the manifest, original paths, link targets and directory contents under `skill-manager/backups/`; these backups can contain private data. A crash or power loss may leave `.skillmgr-old-*`, `.skillmgr-new-*`, `.sm-old-*`, `.sm-new-*`, `.sm-rm-*`, `.sm-move-*`, `.sm-batch-*`, or `.skillmgr-lock`: first ensure no operation is running, then inspect the backup and retained paths before recovering anything. System directories, plugin caches, and unregistered skills are not automatically taken over. Do not put source credentials in URLs.
 
 ## Agent skill
 
-The repository includes a standalone `skills/sm/SKILL.md` for agents that use the CLI. After configuring your sm state root and Codex target, register and preview the skill, then install it with confirmation:
+The repository includes a standalone `skills/sm/SKILL.md` for agents that use the CLI. After configuring your sm state root and Codex target, preview and confirm the installation:
 
 ```sh
-sm add-source sm hkwuks/sm --agent codex
-sm diff sm --agent codex
-sm install sm --agent codex --apply
+sm install sm --source hkwuks/sm --agent codex --apply
 ```
 
 Replace `codex` with your configured agent. The skill is maintained in this repository and is not included in the npm package.
