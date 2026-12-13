@@ -70,7 +70,7 @@
 - Dependencies: Step 1。
 - Files: 双语文档、项目 skill 和真实配置目录。
 - Implementation checklist:
-  - [ ] 隔离目录复验未知基线、原链接和未登记内容。
+  - [x] 隔离目录复验未知基线、原链接和未登记内容。
   - [ ] 备份真实数据并逐 Agent 迁移验证。
 - Acceptance: 完整内容可读取，路径可发现，原副本可从备份恢复。
 - Verification: 真实内容快照、链接、默认路径和 sm list。
@@ -81,9 +81,11 @@
 
 - 2026-12-13 Step 1: 64 tests and backup-derived isolated migration passed.
 
-- Windows 实际迁移：Codex、Claude、OpenCode 的已管理项已迁至默认目录；未管理内容已保留。根据迁移前清单核对四组共 2,276 个文件，哈希均一致；survival、tavily-cli、wealth-agent 的 12 个共享链接均指向对应共享目录。OpenCode 1.19.6 隔离测试证实禁用外部发现会同时禁用项目级 .agents 和 .claude skills，保留 .opencode skills。DSH 程序及默认路径尚未确认，保留原路径。
+- Windows 实际迁移：Codex、Claude、OpenCode 的已管理项已迁至默认目录；未管理内容已保留。根据迁移前清单核对文件，哈希均一致；逐 skill 共享链接指向对应共享目录。OpenCode 1.19.6 隔离测试证实禁用外部发现会同时禁用项目级 .agents 和 .claude skills，保留 .opencode skills。用户确认 DSH 在本机未安装，迁移暂缓。
 
 - 64 项测试通过。使用真实备份生成隔离夹具，Codex 的 21 个受管条目迁移后逐文件、基线和链接核对通过。真实备份含四个 Agent 目录、共享库和清单。
+
+- PR 验证：`npm ci --no-audit --no-fund`、`npm run typecheck`、`npm test`（64 passed）、`npm run verify:package`（隔离 npm/pnpm 安装通过）和 `npm audit --audit-level=high`（0 漏洞）通过。反转保留修改判断后，新增迁移测试按预期失败；恢复源码后重新构建。
 
 ## Change Log
 
