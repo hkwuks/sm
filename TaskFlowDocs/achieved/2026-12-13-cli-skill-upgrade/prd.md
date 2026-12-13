@@ -1,6 +1,6 @@
 # 为 sm 增加 npm 和 pnpm 管理的 CLI 与 skill 联动升级
 > Task version: v1
-> Status: checking
+> Status: completed
 
 ## Goal
 
