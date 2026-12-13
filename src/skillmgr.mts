@@ -473,6 +473,7 @@ export async function register(root: string, agent: string, name: string, source
   return options.apply === false ? run() : withLock(root,run);
 }
 export interface ManagementOptions extends ChangeOptions {
+  preserveLocal?: boolean;
   confirm?: () => Promise<boolean>;
   confirmShared?: () => Promise<boolean>;
   save?: (root: string, data: Manifest) => Promise<void>;
@@ -1451,14 +1452,18 @@ export async function configureTarget(root: string, agent: string, options: Targ
       const storeConflict=shared && group ? (stored === null ? group.baseline !== null : group.baseline === null || !same(stored,group.baseline)) : false;
       const localConflict=before.kind === 'directory' && (entry.baseline === null || !same(before.content,entry.baseline));
       if (storeConflict || localConflict) {
-        await reportModified(entry,name,storeConflict ? shared! : old,storeConflict ? group!.baseline : entry.baseline,storeConflict ? stored : before.content,opts.fetch,log);
-        throw Error(`${name} 基线未知或本地有修改，拒绝迁移`);
+        if (!opts.preserveLocal) {
+          await reportModified(entry,name,storeConflict ? shared! : old,storeConflict ? group!.baseline : entry.baseline,storeConflict ? stored : before.content,opts.fetch,log);
+          throw Error(`${name} 基线未知或本地有修改，拒绝迁移`);
+        }
+        if (storeConflict && stored === null) throw Error(`${name} 的共享内容缺失，拒绝迁移`);
+        log(`  ${name}: 基线未知或内容已修改，迁移时保留原样并保留原基线。`);
       }
       const peers=await sameDestinationPeers(root,data,agent,name);
       log(`  ${name}: ${old} → ${next}${before.kind === 'missing' ? '（未安装）' : ''}${peers.length ? `；旧路径由 ${peers.join(', ')} 共用，将保留` : ''}`);
       items.push({name,entry,old,next,before,shared,stored,peers});
     }
-    opts.review?.({oldDir, record, items, newPeers, manifest: data});
+    opts.review?.({oldDir, record, items, newPeers, manifest: data, preserveLocal: opts.preserveLocal ?? false});
     if (!opts.apply) {log('仅预览；使用 --apply 并确认后迁移。');return;}
     if (!opts.review && !await (opts.confirm ?? (()=>confirmation('确认备份并迁移该 Agent 的受管理 skill？输入 yes 继续: ')))()) throw Error('已取消迁移');
     const backup=await backupState(root,data,items.flatMap(item=>[item.old,...(item.shared ? [item.shared] : [])]),`move-${agent}`);
@@ -1678,7 +1683,7 @@ async function openMenu(root: string, action?: InteractiveAction) {
 const cliOptions = {
   root:{type:'string'}, agent:{type:'string'}, apply:{type:'boolean'}, ref:{type:'string'},
   source:{type:'string'}, 'baseline-ref':{type:'string'}, expect:{type:'string'},
-  package:{type:'string'}, bin:{type:'string'}, 'with-cli':{type:'boolean'},
+  package:{type:'string'}, bin:{type:'string'}, 'with-cli':{type:'boolean'}, 'preserve-local':{type:'boolean'},
   cli:{type:'string'}, 'cli-version':{type:'string'}, path:{type:'string'}, scope:{type:'string'},
   project:{type:'string'}, mode:{type:'string'}, help:{type:'boolean'}, json:{type:'boolean'},
   version:{type:'boolean',short:'v'},
@@ -1712,6 +1717,7 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
   if (!['adopt','install','map-cli'].includes(action) && values.source !== undefined) throw Error('--source 不适用于此动作');
   if (action !== 'map-cli' && (values.package !== undefined || values.bin !== undefined)) throw Error('包名和 bin 用于 map-cli');
   if (action !== 'update' && values['with-cli'] !== undefined) throw Error('--with-cli 仅用于 update');
+  if (action !== 'target' && values['preserve-local'] !== undefined) throw Error('--preserve-local 仅用于 target');
   if (action === 'init' && positionals.length === 1 && values.root) {
     return opts => init(values.root,process.env,{...opts,review:opts.review && (state => opts.review!({...state,action}))});
   }
@@ -1738,7 +1744,7 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
     return bindRoot(opts=>mapCli(root,name,{source:values.source!,packageName:values.package!,bin:values.bin!,version:values['cli-version']!,ref:values.ref!},opts));
   }
   if (action === 'target' && name && positionals.length === 2) {
-    return bindRoot(opts => configureTarget(root,name,{directory:values.path,scope:values.scope,project:values.project},opts));
+    return bindRoot(opts => configureTarget(root,name,{directory:values.path,scope:values.scope,project:values.project},{...opts,preserveLocal:values['preserve-local']}));
   }
   if (action === 'add-source' && name && source && positionals.length === 3 && values.agent) {
     const {agent, mode, ref, cli} = values;
@@ -1890,7 +1896,7 @@ const usage = [
   'sm adopt NAME --source SOURCE --agent AGENTS [--ref REF] [--baseline-ref COMMIT] [--json]',
   'sm share NAME --agent AGENTS [--json] (AGENTS 为逗号分隔的 Agent 列表)',
   '写入命令直接预览；--apply 在终端确认；--apply --expect PLAN_ID --json 在宿主批准后执行',
-  'sm init --root PATH | sm target AGENT (--path PATH | --scope global|project [--project PATH]) --apply',
+  'sm init --root PATH | sm target AGENT (--path PATH | --scope global|project [--project PATH]) [--preserve-local] --apply',
   'sm add-source NAME SOURCE --agent AGENT [--ref REF --cli CLI --cli-version VERSION] [--mode shared|copy]',
   'sm install NAME [--source SOURCE] --agent AGENTS | sm update NAME --agent AGENTS [--with-cli [--cli-version VERSION]]',
   'sm map-cli NAME --source SOURCE --package PACKAGE --bin BIN --cli-version VERSION --ref REF',

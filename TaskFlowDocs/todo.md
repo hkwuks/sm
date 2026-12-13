@@ -75,17 +75,10 @@
 ## 在 sm 共享纳管后恢复各 Agent 的默认全局 skills 目录
 
 - ID: TF-20261212-c81248
-- Status: inbox
-- Priority: normal
-- Owner: Unknown
-- Source: 2026-12-12 用户明确要求在 sm 开发验收完成、已核实来源的 skill 换成仓库跟踪与逐 skill 共享链接之后，再将本机 Windows Agent 的 skills 迁回实测可加载的默认全局目录。
-- Kind: internal
-- Added: 2026-12-12
-- Updated: 2026-12-13
+- Status: done
 - Goal: 在 sm 共享纳管后恢复各 Agent 的默认全局 skills 目录
-- Task: Not promoted.
-- Next action: 等待首批 adopt/share 合并并发布。用新版 sm 将已核实来源的 skills 切换到仓库跟踪和逐 skill 共享后，备份目录、链接与清单，验证各 Agent 原生全局加载路径及跨 Agent 重复加载，重建默认位置和逐 skill 链接并更新 sm 登记。保留独立 skill 与现有共享库，逐个 Agent 验收并保留恢复路径。
-- Notes: 本机只做 Windows。Codex 的 .codex/skills 为 Junction，Claude 的 .claude/skills 为 SymbolicLink，均指向 LLMConfig。Codex 文档用户目录为 .agents/skills，OpenCode 也会扫描它，实际隔离须验收。DSH 默认位置须核实。
+- Task: `TaskFlowDocs/achieved/2026-12-13-skill-default-migration/`
+- Next action: None — completed and archived.
 
 ## 将 sm 其余管理命令统一为面向 Agent 的直接调用
 
