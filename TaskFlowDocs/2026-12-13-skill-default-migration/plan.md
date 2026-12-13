@@ -81,7 +81,7 @@
 
 - 2026-12-13 Step 1: 64 tests and backup-derived isolated migration passed.
 
-- 待执行。
+- Windows 实际迁移：Codex、Claude、OpenCode 的已管理项已迁至默认目录；未管理内容已保留。根据迁移前清单核对四组共 2,276 个文件，哈希均一致；survival、tavily-cli、wealth-agent 的 12 个共享链接均指向对应共享目录。OpenCode 1.19.6 隔离测试证实禁用外部发现会同时禁用项目级 .agents 和 .claude skills，保留 .opencode skills。DSH 程序及默认路径尚未确认，保留原路径。
 
 - 64 项测试通过。使用真实备份生成隔离夹具，Codex 的 21 个受管条目迁移后逐文件、基线和链接核对通过。真实备份含四个 Agent 目录、共享库和清单。
 
