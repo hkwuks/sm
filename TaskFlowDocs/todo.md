@@ -99,14 +99,7 @@
 ## Synchronize verified Lark CLI skill state with sm operations across installation
 
 - ID: TF-20261214-c379f5
-- Status: in_progress
-- Priority: normal
-- Owner: Unknown
-- Source: user request: Lark notice remains after sm-managed update
-- Kind: defect
-- Added: 2026-12-14
-- Updated: 2026-12-14
+- Status: done
 - Goal: Synchronize verified Lark CLI skill state with sm operations across installation methods
-- Task: `TaskFlowDocs/2026-12-14-lark-state-sync/`
-- Initial files: plan.md=b74401e63de90948ee339cf877a699004d4c66a2f5276921c2a536d3456b6bfa prd.md=f321fcbb2572a98d7d9107fa609d837daa65536fd6b2ee56647b8989d4da07df spec.md=b733ab1960ca42fb291799ca8e4d48779213c2f70d891dc5e492611940cd58da
-- Next action: Run Windows and Ubuntu CI, repair the approved Windows Lark state, then seek final acceptance.
+- Task: `TaskFlowDocs/achieved/2026-12-14-lark-state-sync/`
+- Next action: None — completed and archived.

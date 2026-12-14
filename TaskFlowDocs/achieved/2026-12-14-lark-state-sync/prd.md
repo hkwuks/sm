@@ -1,6 +1,6 @@
 # Synchronize Lark skill state and support four CLI package managers
 > Task version: v1
-> Status: in_progress
+> Status: completed
 
 ## Goal
 
