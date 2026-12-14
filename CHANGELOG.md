@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.9 — 2026-12-14
+
+- Reconcile Lark's skill state after verified installs, updates and CLI-linked operations; add `sm sync lark` for state-only repair, with backup and rollback.
+- Support verified global CLI upgrades through npm, pnpm, Yarn Classic and Bun, while rejecting ambiguous ownership and temporary Yarn 2+ execution.
+- Protect partial selections, unavailable agents, local modifications and stale previews without installing unselected skills.
+
+Real WSL host validation remains to be completed on the target machine. CLI package-manager lifecycle scripts may affect files outside sm's rollback boundary.
+
 ## 0.0.8 — 2026-12-14
 
 - Ask whether to sync or explicitly declare a modified skill local; offer structured Agent choices and equivalent terminal choices. Declare unknown-source installations local or bind them to a verified source later.
