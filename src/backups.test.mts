@@ -16,6 +16,26 @@ async function fixture(t:TestContext) {
 }
 const manifest={version:1 as const,entries:{}};
 
+test('unicode paths are preserved by backup and export', async t=>{
+  const {base,root}=await fixture(t), source=path.join(base,'中文源目录');
+  const child=path.join(source,'技能文件夹'); await fs.mkdir(child,{recursive:true});
+  await fs.writeFile(path.join(child,'说明.md'),'skill content');
+  const original=await fs.stat(path.join(child,'说明.md'));
+  const backup=await createBackup(root,manifest,[source],'unicode');
+  const out=path.join(base,'中文导出目录'); await exportBackup(root,path.basename(backup),out,{apply:true});
+  const restored=path.join(out,'item-1','技能文件夹','说明.md');
+  assert.equal(await fs.readFile(restored,'utf8'),'skill content');
+  if(process.platform==='win32') assert.ok(Math.abs((await fs.stat(restored)).birthtimeMs-original.birthtimeMs)<2);
+});
+
+test('unicode paths do not hide Windows alternate streams', {skip:process.platform!=='win32'}, async t=>{
+  const {base,root}=await fixture(t),source=path.join(base,'中文附加流');
+  await fs.mkdir(source);const file=path.join(source,'说明.txt');await fs.writeFile(file,'body');
+  await fs.writeFile(file+':Zone.Identifier','[ZoneTransfer]\r\nZoneId=3\r\n');
+  await assert.rejects(createBackup(root,manifest,[source],'unicode-stream'),/附加数据流/);
+  assert.equal(await fs.readFile(file+':Zone.Identifier','utf8'),'[ZoneTransfer]\r\nZoneId=3\r\n');
+});
+
 test('identical content is deduplicated, independently restorable, and corrupted objects are rejected',async t=>{
   const {base,root,store}=await fixture(t),source=path.join(base,'source');
   await fs.mkdir(source);await fs.mkdir(path.join(source,'empty'));await fs.writeFile(path.join(source,'SKILL.md'),'original skill');

@@ -87,3 +87,11 @@
 - Goal: 将 sm 其余管理命令统一为面向 Agent 的直接调用
 - Task: `TaskFlowDocs/achieved/2026-12-13-direct-management-commands/`
 - Next action: None — completed and archived.
+
+## Let users explicitly declare and rebind local skills with agent-friendly choices
+
+- ID: TF-20261214-f54f51
+- Status: done
+- Goal: Let users explicitly declare and rebind local skills with agent-friendly choices
+- Task: `TaskFlowDocs/achieved/2026-12-14-local-skill-choice/`
+- Next action: None — completed and archived.

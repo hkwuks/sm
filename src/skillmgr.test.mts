@@ -1,4 +1,4 @@
-import { adopt, applyInteractive, manageBatch, mapCli, remove as removeSkill, saveManifest, share, syncCliGroup } from './skillmgr.mjs';
+import { adopt, applyInteractive, bindRemote, declareLocal, manageBatch, mapCli, remove as removeSkill, saveManifest, share, syncCliGroup } from './skillmgr.mjs';
 import { exportBackup } from './backups.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -44,6 +44,138 @@ test('per-agent update, preview, local changes and full file tree', async t => {
   const current = await snapshot(dest('claude'));
   assert.ok(current);
   assert.equal(current['scripts/demo.js'],undefined);
+});
+
+test('edited declared-local copies can be shared and one reference can be removed safely',async t=>{
+  const {root,source,dest}=await fixture(t);
+  for(const agent of ['codex','claude'])await fs.cp(source,dest(agent),{recursive:true});
+  await declareLocal(root,'demo',['codex','claude'],{apply:true,log:()=>{}});
+  for(const agent of ['codex','claude'])await fs.appendFile(path.join(dest(agent),'SKILL.md'),'local edit\n');
+  await share(root,'demo',['codex','claude'],{apply:true,log:()=>{}});
+  assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
+  await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'another local edit\n');
+  await removeSkill(root,'codex','demo',{apply:true,confirm:async()=>true,log:()=>{}});
+  await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/another local edit/);
+});
+
+test('terminal conflict choice declares local with one selection and no extra confirmation',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo',source,{mode:'copy'},fetch);
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'local edit\n');
+  const prompts:string[]=[],lines:string[]=[];
+  await applyInteractive(['update','demo','--agent','codex','--root',root],async prompt=>{prompts.push(prompt);return '2';},line=>lines.push(line));
+  assert.equal(prompts.length,1);assert.ok(lines.some(line=>line.includes('声明本地')));
+  const entry=(await readManifest(root)).entries.codex.demo;assert.equal(entry.source,null);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/local edit/);
+});
+
+test('terminal conflict choice can cancel without changing the manifest or files',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo',source,{mode:'copy'},fetch);
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'local edit\n');
+  const before=await readManifest(root),content=await snapshot(dest('codex'));
+  await applyInteractive(['update','demo','--agent','codex','--root',root],async()=> '0',()=>{});
+  assert.deepEqual(await readManifest(root),before);assert.deepEqual(await snapshot(dest('codex')),content);
+});
+
+test('terminal conflict choice syncs remote only after showing both actions',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo',source,{mode:'copy'},fetch);
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'local edit\n');
+  await fs.appendFile(path.join(source,'SKILL.md'),'remote change\n');
+  const lines:string[]=[],prompts:string[]=[];
+  await applyInteractive(['update','demo','--agent','codex','--root',root],async prompt=>{
+    prompts.push(prompt);assert.ok(lines.some(line=>line.includes('声明本地')));assert.ok(lines.some(line=>line.includes('备份本地内容并同步远程')));return '1';
+  },line=>lines.push(line));
+  assert.equal(prompts.length,1);assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/remote change/);
+  assert.ok((await fs.readdir(path.join(root,'skill-manager','backups'))).length>0);
+});
+
+test('declaring a remote skill local backs up the original remote manifest',async t=>{
+  const {root,source,fetch}=await fixture(t);
+  await manageBatch(root,'install','demo',['codex'],{source,mode:'copy',apply:true,fetch,log:()=>{}});
+  const manifest=path.join(root,'skill-manager','manifest.json'),before=JSON.parse(await fs.readFile(manifest,'utf8'));
+  const result=await declareLocal(root,'demo',['codex'],{apply:true,log:()=>{}});
+  assert.ok('backup' in result && result.backup);
+  const restored=path.join(root,'local-backup-export');await exportBackup(root,path.basename(result.backup),restored,{apply:true});
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(restored,'manifest.json'),'utf8')),before);
+});
+
+test('failed remote binding restores all local copies and preserves the manifest',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  for(const agent of ['codex','claude']){
+    await fs.cp(source,dest(agent),{recursive:true});
+    await fs.appendFile(path.join(dest(agent),'SKILL.md'),'local edit\n');
+  }
+  await declareLocal(root,'demo',['codex','claude'],{apply:true,log:()=>{}});
+  const before=await readManifest(root),content=await snapshot(dest('codex'));
+  const opts={apply:true,replaceLocal:true,fetch,log:()=>{},save:async()=>{throw Error('injected manifest failure');}};
+  await assert.rejects(bindRemote(root,'demo',source,['codex','claude'],opts),/injected manifest failure/);
+  assert.deepEqual(await readManifest(root),before);
+  for(const agent of ['codex','claude'])assert.deepEqual(await snapshot(dest(agent)),content);
+  assert.ok((await fs.readdir(path.join(root,'skill-manager','backups'))).length>0);
+});
+
+test('remote binding rolls back a manifest write that reports failure after persisting',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  for(const agent of ['codex','claude']){
+    await fs.cp(source,dest(agent),{recursive:true});
+    await fs.appendFile(path.join(dest(agent),'SKILL.md'),'local edit\n');
+  }
+  await declareLocal(root,'demo',['codex','claude'],{apply:true,log:()=>{}});
+  const manifest=path.join(root,'skill-manager','manifest.json'),before=await fs.readFile(manifest,'utf8'),content=await snapshot(dest('codex'));
+  const save=async (_root:string,doc:unknown)=>{await fs.writeFile(manifest,JSON.stringify(doc,null,2)+'\n');throw Error('injected persisted failure');};
+  await assert.rejects(bindRemote(root,'demo',source,['codex','claude'],{apply:true,replaceLocal:true,fetch,log:()=>{},save}),/injected persisted failure/);
+  assert.equal(await fs.readFile(manifest,'utf8'),before);
+  for(const agent of ['codex','claude'])assert.deepEqual(await snapshot(dest(agent)),content);
+});
+
+test('binding a local skill can explicitly verify its required CLI and version',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  const skill='---\nname: demo\ndescription: test\nmetadata:\n  requires:\n    bins: [demo-cli]\n---\nbody\n';
+  await fs.writeFile(path.join(source,'SKILL.md'),skill);await fs.cp(source,dest('codex'),{recursive:true});
+  await declareLocal(root,'demo',['codex'],{apply:true,log:()=>{}});
+  const options={apply:true,fetch,log:()=>{},ref:'v1.0.0',cli:'demo-cli',cliVersion:'1.0.0',getVersion:async()=> 'demo-cli 1.0.0'};
+  await bindRemote(root,'demo',source,['codex'],options);
+  const entry=(await readManifest(root)).entries.codex.demo;
+  assert.equal(entry.source,source);assert.deepEqual(entry.cli,{name:'demo-cli',version:'1.0.0'});assert.equal(entry.ref,'v1.0.0');
+});
+
+test('remote changes require a choice while runtime caches are ignored', async t => {
+  const {root,source,fetch,dest}=await fixture(t);
+  for (const [agent,mode] of [['codex','shared'],['claude','copy']] as const) {
+    await register(root,agent,'demo','owner/repo',{mode},fetch);
+    await update(root,agent,'demo',{fetch,apply:true,confirm:async()=>true});
+  }
+  const rows=async()=>{const result:Array<{agent:string;name?:string;status:string;source?:string;historicalSource?:string}>=[];await list(root,await readManifest(root),()=>{},row=>result.push(row));return result;};
+  await fs.mkdir(path.join(dest('codex'),'__pycache__'));
+  await fs.writeFile(path.join(dest('codex'),'__pycache__','generated.pyc'),'cache');
+  assert.equal((await rows()).find(row=>row.agent==='codex'&&row.name==='demo')?.status,'installed');
+  await fs.writeFile(path.join(dest('codex'),'SKILL.md'),'local edit');
+  await fs.writeFile(path.join(dest('claude'),'extra.txt'),'local addition');
+  for (const agent of ['codex','claude']) {
+    const row=(await rows()).find(item=>item.agent===agent&&item.name==='demo');
+    assert.equal(row?.status,'modified');assert.equal(row?.source,'owner/repo');assert.equal(row?.historicalSource,undefined);
+    await assert.rejects(manageBatch(root,'update','demo',[agent],{fetch,apply:true}),/本地.*修改/);
+  }
+  await fs.writeFile(path.join(source,'SKILL.md'),'remote update');
+  await manageBatch(root,'update','demo',['claude'],{fetch,apply:true,replaceLocal:true});
+  assert.equal(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),'remote update');
+  assert.equal((await rows()).find(row=>row.agent==='claude'&&row.name==='demo')?.status,'installed');
+  const store=await fs.realpath(dest('codex'));
+  const restored=await manageBatch(root,'update','demo',['codex'],{fetch,apply:true,replaceLocal:true});
+  assert.equal(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),'remote update');
+  assert.equal((await rows()).find(row=>row.agent==='codex'&&row.name==='demo')?.status,'installed');
+  assert.ok('backup' in restored);assert.ok(restored.backup);
+  const exported=path.join(root,'restore-check');await exportBackup(root,path.basename(restored.backup),exported,{apply:true});
+  const records=JSON.parse(await fs.readFile(path.join(exported,'paths.json'),'utf8')) as Array<{path:string;copy?:string}>;
+  const old=records.find(item=>item.path===store);assert.ok(old?.copy);
+  assert.equal(await fs.readFile(path.join(exported,old.copy,'SKILL.md'),'utf8'),'local edit');
+  assert.ok((await fs.readdir(path.join(root,'skill-manager','backups'))).length>0);
 });
 
 test('unknown baseline blocks overwrite and cancel preserves original', async t => {
@@ -932,7 +1064,7 @@ test('explicit CLI takeover preserves local changes, shares identical copies and
   await assert.rejects(removeSkill(root,'codex','lark-doc',opts),/本地差异尚未解决/);
   const rows: Array<{agent:string;name?:string;status:string;detail?:string}>=[];
   await list(root,await readManifest(root),()=>{},row=>rows.push(row));
-  assert.ok(rows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='installed' && row.detail?.includes('本地差异')));
+  assert.ok(rows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='local' && row.detail?.includes('本地')));
   const preview=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,apply:false,replaceLocal:true});
   assert.equal(preview.changes.length,1);
   assert.deepEqual(await snapshot(await fs.realpath(codex)),before);
@@ -953,7 +1085,9 @@ test('explicit CLI takeover preserves local changes, shares identical copies and
   const changedRows: Array<{agent:string;name?:string;status:string;detail?:string}>=[];
   await list(root,await readManifest(root),()=>{},row=>changedRows.push(row));
   assert.ok(changedRows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='modified'));
-  await assert.rejects(manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,replaceLocal:true}),/本地修改/);
+  await assert.rejects(manageBatch(root,'update','lark-doc',['codex','claude'],opts),/本地修改/);
+  const reset=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,replaceLocal:true});
+  assert.ok('backup' in reset);assert.deepEqual(await snapshot(await fs.realpath(codex)),await snapshot(source));
   await fs.unlink(codex);
   await fs.mkdir(codex);
   const replacedRows: Array<{agent:string;name?:string;status:string;detail?:string}>=[];

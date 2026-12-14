@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.8 — 2026-12-14
+
+- Ask whether to sync or explicitly declare a modified skill local; offer structured Agent choices and equivalent terminal choices. Declare unknown-source installations local or bind them to a verified source later.
+- Apply local ownership to all registered references sharing the same content, including other environments. Preserve historical sources, back up replacements, and restore files and manifest on binding failure.
+- Allow abandoned or unassigned agents to stop blocking unrelated updates, while preserving accessible content and warning about inaccessible links.
+- Preserve Windows backup paths containing non-ASCII characters and update the English, Chinese and project skill documentation.
+
+WSL host validation remains to be completed on the target machine. Older sm versions do not understand explicitly declared local skill entries; upgrade each environment before managing the same manifest.
+
 ## 0.0.7 — 2026-12-13
 
 - Partition agent targets, installed skills, and CLI bindings by environment while sharing source information and local skill content. Explicitly preview and back up migration from the version 1 manifest; retain unassigned agents for later import.

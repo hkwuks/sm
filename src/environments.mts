@@ -11,6 +11,7 @@ export interface EnvironmentManifest {
   environments:Record<string,EnvironmentState>;
   // Unassigned legacy entries remain available for explicit recovery/import.
   unassigned?:{entries:Record<string,Record<string,SkillEntry>>;targets:Record<string,TargetRecord>};
+  abandoned?:Array<{environment:string;agent:string;target?:TargetRecord;entries:Record<string,SkillEntry>}>;
 }
 const validName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const badName=new Set(['constructor','prototype','__proto__']);
@@ -37,6 +38,7 @@ export function migrateEnvironmentManifest(legacy:Manifest,identity:EnvironmentI
     (belongs?entries:unassigned)[agent]=structuredClone(skills);
     if(belongs)targets[agent]=structuredClone(target!);
     for(const [name,entry] of Object.entries(skills)) {
+      if(entry.source===null)continue;
       if(!sources[name])sources[name]=[];
       if(!sources[name].includes(entry.source))sources[name].push(entry.source);
     }

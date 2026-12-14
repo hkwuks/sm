@@ -81,7 +81,7 @@ sm env-import dsh --path /absolute/path --json  # preview importing an unassigne
 
 Migration keeps old entries whose paths do not match the current platform as unassigned, including their original target paths. Importing only records the chosen path and entries; it does not install skills. The full previous manifest is saved in a backup. Version 1 clients cannot use the migrated manifest. Separate repository checkouts have separate files; Git synchronization remains the user's responsibility.
 
-Shared updates are checked against other registered environments. A shared write is blocked when another environment on the same host or an unassigned record may use the content and cannot be verified. Shared cleanup is blocked while any environment still references it. When a CLI upgrade needs a different skill version, sm keeps the other environment's old shared version and links the current environment to a new, readable store directory. Each environment's CLI is managed locally.
+Shared updates protect registered environments on the same host. Unassigned legacy records do not block an update; sm warns that an old link may still see changes. To stop managing an agent, preview `sm abandon AGENT --json`. Use `--in ENVIRONMENT` for a different environment or `--in unassigned` for legacy records. sm archives the registration and turns accessible managed links into independent copies, with a backup. If a path cannot be accessed or is shared with another agent, it leaves the path alone and warns that it may still see changes. Apply the preview using the normal approval flow. Shared cleanup still protects unassigned records until they are explicitly abandoned. When a CLI upgrade needs a different skill version, sm keeps the other environment's old shared version and links the current environment to a new, readable store directory. Each environment's CLI is managed locally.
 
 ## Commands
 
@@ -98,6 +98,7 @@ Shared updates are checked against other registered environments. A shared write
 | `sm detect` | Detect installed agents using the `skills` API |
 | `sm find <query>` | Search skills.sh using the `skills` API |
 | `sm rm <skill> --agent <agent>` | Preview removal from one agent |
+| `sm abandon <agent>` | Stop managing an agent while preserving its installed skills |
 
 For scripting or explicit selection:
 
@@ -110,6 +111,17 @@ sm rm <skill> --agent codex --apply
 ```
 
 A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm. Removal applies to the selected registered agents. If another configured agent uses the same physical path, sm keeps that path. After the last reference is removed, shared files can be reviewed and cleaned up separately. Modified or unverifiable content stops the batch.
+
+`sm list --json` reports a remote skill changed from its baseline as `modified`; it does not silently change ownership. An unknown baseline is reported as `unknown-baseline`. Python `__pycache__`, `.pyc`, and `.pyo` files are ignored when comparing skill content. When an update finds changes, choose whether to sync the remote content (with a backup) or keep the files and declare them local. An installed skill without a known source can likewise be declared local or bound to a source you specify.
+
+```sh
+sm local NAME --agent 'codex,claude' --json
+sm bind NAME --source OWNER/REPO --agent 'codex,claude' --json
+```
+
+These commands preview changes. Apply the chosen preview using the approval flow below, or use `--apply` in a terminal to review and confirm. Declaring a shared skill local applies to all registered references to that shared content, including other environments. A local skill has no active remote source; a previous source remains as `historicalSource`, and `sm check` skips remote checks for it. Binding verifies the source first. If its content differs, choose whether to keep the local files or preview binding with `--replace-local`; replacement backs up the files. Network or authentication errors do not establish that a skill is local.
+
+For agents, a blocked JSON preview may include `code: "LOCAL_CHANGES"` with `sync` and `local` choices, or `code: "SOURCE_REQUIRED"` with `local` and `bind` choices. Ask the user, collect any `requiredInputs`, then preview the selected `args` before requesting approval. Terminal users receive equivalent choices with `--apply`.
 
 To move managed files with unknown baselines or local edits without changing their contents, preview `sm target AGENT --path PATH --preserve-local --json`. Apply the same command after approval. sm retains the original baseline and backs up the moved contents.
 
