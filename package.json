@@ -13,9 +13,10 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test dist/skillmgr.test.mjs dist/targets.test.mjs dist/backups.test.mjs dist/environments.test.mjs",
+    "test": "npm run build && node --test dist/lark-state.test.mjs dist/cli-packages.test.mjs dist/skillmgr.test.mjs dist/targets.test.mjs dist/backups.test.mjs dist/environments.test.mjs",
     "prepack": "npm run build && node dist/packaging.mjs prepare",
-    "verify:package": "node src/packaging.mts verify"
+    "verify:package": "node src/packaging.mts verify",
+    "setup:manager-tests": "node src/setup-manager-fixtures.mts"
   },
   "dependencies": {
     "diff": "8.0.3",
@@ -27,6 +28,8 @@
     "dist/backups.mjs",
     "dist/environments.mjs",
     "dist/cli-packages.mjs",
+    "dist/lark-state.mjs",
+    "dist/lark-cli.mjs",
     "dist/targets.mjs",
     "dist/ownership.mjs",
     "README.md",

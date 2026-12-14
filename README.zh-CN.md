@@ -180,7 +180,7 @@ sm backup-gc --json
 
 部分 skill 必须与特定 CLI 版本匹配；不能假设 `SKILL.md` 中的版本号就证明两者对应。
 
-- `lark-*` 和 `agent-browser` 默认为外部管理。明确接管已有文件时，使用 `sm adopt NAME --source SOURCE --agent AGENTS --takeover --ref 已核实的REF --cli CLI --cli-version 版本 --json`；CLI 和版本必须与已安装工具一致。
+- `lark-*` 和 `agent-browser` 默认为外部管理。 首次安装可使用 `sm install NAME --source OWNER/REPO --agent AGENTS --takeover --ref REF --cli CLI --cli-version VERSION --json` 明确接管。明确接管已有文件时，使用 `sm adopt NAME --source SOURCE --agent AGENTS --takeover --ref 已核实的REF --cli CLI --cli-version 版本 --json`；CLI 和版本必须与已安装工具一致。
 - 本地文件与已核实的上游快照不同时，`--preserve-local` 会分别记录两者并保留本地文件。默认不会更新或删除这些条目；若决定用上游内容替换，可先使用 `sm update NAME --agent AGENTS --replace-local --json` 预览，应用时会备份原内容。此时登记的提交是上游对比快照，并不表示保留的本地文件与该提交完全相同。内容相同的保留副本可以共享。
 - 对 `agent-browser`，sm 管理发现入口；运行时指南仍由 `agent-browser skills get core` 提供。另行运行 `lark-cli update` 可能改变受管理文件，后续更新前应检查冲突。
 - 其他在 frontmatter 的 `metadata.requires.bins` 中声明 CLI 的 skill，需要提供已核实的 CLI 名称、完整版本及匹配的上游 Git ref。sm 在登记、检查和更新时检查已安装 CLI 版本；通用更新流程暂不支持声明多个 CLI。
@@ -190,6 +190,17 @@ sm add-source <skill名> <来源> --agent codex --ref <git-ref> --cli <cli名称
 ```
 
 CLI 与 ref 的对应关系来自上游声明或手工登记。仅在正文提及的 CLI 依赖无法自动识别。
+
+### 同步 Lark 的 skill 状态
+
+sm 管理 Lark skill 时，会核实本机 CLI、上游提交、共享链接和完整的已管理 skill 内容。安装、更新和 CLI 批量联动时，只有已管理的 skill 一致才会同步 Lark 状态；不一致时会说明原因，不会自动安装未选择的 skill。
+
+```powershell
+sm sync lark --json
+sm sync lark --apply
+```
+
+第一条命令只预览状态修复。Agent 获宿主批准后，可用相同命令加 `--apply --expect PLAN_ID --json`；终端用户使用 `--apply` 查看并确认。sm 会将原始状态文件放入去重备份，并遵循当前环境的 `LARKSUITE_CLI_CONFIG_DIR`。不要为了修复状态运行 `lark-cli update`：它可能改写或新增 skill。 预览会核实并直接读取已安装的原生二进制，不运行可能修改文件的包包装脚本；无法核实入口或二进制缺失时会停止，不会自行下载或修复 CLI。
 
 ### 联动升级 CLI 与 skill
 
@@ -203,7 +214,7 @@ sm update NAME --agent 'codex,claude' --with-cli --apply
 
 维护者可以在跟踪仓库默认分支的 `SKILL.md` 同级添加 `sm-cli-versions.json`，其中包含 `version: 1`、`package`、`bin` 和 `versions` 数组。每条记录指定确切 CLI `version`、skill Git `ref` 以及完整 Git `commit`。请在添加声明前核实对应的 skill 提交。
 
-sm 核对 PATH 上实际提供命令的全局 npm 或 pnpm 包、注册表元数据，以及同一命令的其他 skill 绑定。预览列出确切的安装和回退参数。skill 写入失败时，会在同次审批内尝试恢复原包版本并报告两侧实际状态。项目依赖和生命周期脚本的额外副作用超出本功能的恢复范围。
+sm 核对 PATH 上实际提供命令的全局 npm、pnpm、Yarn Classic（v1）或 Bun 包、注册表元数据，以及同一命令的其他 skill 绑定。预览列出确切的安装和回退参数。skill 写入失败时，会在同次审批内尝试恢复原包版本并报告两侧实际状态。项目依赖和生命周期脚本的额外副作用超出本功能的恢复范围。Yarn 2 及以后没有持久全局安装；无法确认归属或 registry 配置时会停止自动升级。 Windows 上已核验 Bun v5 shim；无法识别的格式或无法安全解析的 registry 配置会被拒绝。
 
 > [!WARNING]
 > 发布包内的 `skills` 使用经过安装包检查验证的已修复 `tar` 版本。

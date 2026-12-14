@@ -14,6 +14,10 @@ import { targetRecord, userDirectory, verifyTarget, nestedPaths, resolvedDirecto
 import { assertNotExternallyManaged } from './ownership.mjs';
 import type { Manifest, SkillEntry, Snapshot, RegisterOptions, UpdateOptions, FetchSkill, VersionReader, StageResult, Log, Ask, TargetOptions, ChangeOptions, CliMapping } from './types.mjs';
 import { comparePackageVersions, globalCliPackages, installArguments, sameInstallation, validatePackageBinding } from './cli-packages.mjs';
+import {observeLarkCli} from './lark-cli.mjs';
+import type {LarkCliInfo} from './lark-cli.mjs';
+export {observeLarkCli} from './lark-cli.mjs';
+import { captureLarkStateFile, larkStatePath, planLarkState, writeLarkStateFile, restoreLarkStateFile } from './lark-state.mjs';
 import type { CliInstallation, CliRelease, CliPackageOps } from './cli-packages.mjs';
 import { createBackup, listBackups, exportBackup, compactBackups, removeBackup, garbageCollectBackups } from './backups.mjs';
 import { belongsToPlatform, environmentIdentity, migrateEnvironmentManifest } from './environments.mjs';
@@ -38,7 +42,7 @@ export function validateName(name: string) {
   return name;
 }
 export function nativeOwner(name: string) {
-  if (name.startsWith('lark-')) return 'lark-cli：请先核实所属 CLI；官方共享规则要求使用 lark-cli update 同步更新';
+  if (name.startsWith('lark-')) return 'lark-cli：请明确接管并核实 CLI 版本和上游来源';
   if (name === 'agent-browser') return 'agent-browser：skill 内容由已安装的 CLI 提供，请使用 agent-browser skills get';
   return null;
 }
@@ -475,9 +479,10 @@ function readCliVersion(cli: string): Promise<string> {
     child.on('close', code => { clearTimeout(timer); if (code !== 0) reject(Error(`无法读取 ${cli} 版本: ${errout.trim()}`)); else resolve(out.trim()); });
   });
 }
-export async function verifyCli(entry: SkillEntry, getVersion: VersionReader = readCliVersion) {
+export async function verifyCli(entry: SkillEntry, getVersion?: VersionReader) {
   if (!entry.cli) return;
-  const text = await getVersion(entry.cli.name);
+  const read=getVersion ?? (entry.cli.name==='lark-cli' ? async()=> (await observeLarkCli()).version : readCliVersion);
+  const text = await read(entry.cli.name);
   const match = text.match(/\b\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/);
   if (!match || match[0] !== entry.cli.version) throw Error(`${entry.cli.name} 版本不匹配：要求 ${entry.cli.version}，实际 ${text || '未知'}`);
 }
@@ -726,9 +731,9 @@ export interface ManagementOptions extends ChangeOptions {
   fetch?: FetchSkill;
 }
 
-async function backupState(root: string, data: Manifest, paths: string[], label: string) {
+async function backupState(root: string, data: Manifest, paths: string[], label: string, extras:Array<{name:string;bytes:Buffer}>=[]) {
   const raw=await rawManifest(root);
-  return createBackup(root,(raw.value??data) as Manifest,paths,label);
+  return createBackup(root,(raw.value??data) as Manifest,paths,label,extras);
 }
 
 async function discardHeld(held: string, kind: 'link'|'directory', content: Snapshot | null, linkTarget: string | null, log: Log = output) {
@@ -1269,6 +1274,15 @@ interface LinkedUpgrade {
   rollback:CliRelease;
 }
 
+export async function linkedCliVersion(ops:CliPackageOps,installation:CliInstallation) {
+  if(ops===globalCliPackages && installation.bin==='lark-cli' && installation.packageName==='@larksuite/cli') {
+    const observed=await observeLarkCli();
+    if(!samePhysical(observed.path,path.resolve(installation.binPath)))throw Error('Lark CLI 入口与包管理器归属不一致');
+    return observed.version;
+  }
+  return ops.version(installation);
+}
+
 async function prepareLinkedUpgrade(data:Manifest,name:string,agents:string[],requested:string|undefined,fetch:FetchSkill,ops:CliPackageOps):Promise<LinkedUpgrade|undefined> {
   const first=getEntry(data,agents[0],name);
   if (!first?.cli || (nativeOwner(name) && !first.cliTakeover)) return;
@@ -1286,7 +1300,7 @@ async function prepareLinkedUpgrade(data:Manifest,name:string,agents:string[],re
     .sort((left,right)=>comparePackageVersions(right.version,left.version))[0];
   if (!mapping) return;
   const installation=await ops.locate(mapping.packageName,mapping.bin);
-  if (installation.version !== first.cli.version || await ops.version(installation) !== first.cli.version) throw Error('当前 CLI 与已登记旧版本不一致');
+  if (installation.version !== first.cli.version || await linkedCliVersion(ops,installation) !== first.cli.version) throw Error('当前 CLI 与已登记旧版本不一致');
   for (const [agent,entries] of Object.entries(data.entries)) for (const [skill,entry] of Object.entries(entries)) {
     if (entry.cli?.name !== mapping.bin) continue;
     if (skill === name && agents.includes(agent) && entry.source === mapping.source && entry.cli.version === installation.version) continue;
@@ -1336,7 +1350,7 @@ async function applyLinkedVersion(plan:LinkedUpgrade,ops:CliPackageOps,runSkill:
   const locate=()=>ops.locate(installation.packageName,installation.bin);
   const verify=async (expected:string) => {
     const installed=await locate();
-    if (!sameInstallation(installed,installation) || installed.version !== expected || await ops.version(installed) !== expected) {
+    if (!sameInstallation(installed,installation) || installed.version !== expected || await linkedCliVersion(ops,installed) !== expected) {
       throw Error('CLI 的实际安装或版本发生变化');
     }
   };
@@ -1367,7 +1381,7 @@ async function applyLinkedVersion(plan:LinkedUpgrade,ops:CliPackageOps,runSkill:
 }
 
 type ManagedBatchAction = 'install' | 'update' | 'remove';
-type BatchManagementOptions = ManagementOptions & Pick<RegisterOptions, 'mode' | 'ref' | 'cli' | 'cliVersion' | 'getVersion'> & {replaceLocal?: boolean; source?: string; withCli?:boolean; upgradeVersion?:string; cliOps?:CliPackageOps};
+type BatchManagementOptions = ManagementOptions & Pick<RegisterOptions, 'mode' | 'ref' | 'cli' | 'cliVersion' | 'getVersion'> & {replaceLocal?: boolean; source?: string; withCli?:boolean; upgradeVersion?:string; cliOps?:CliPackageOps; lark?:LarkSyncOptions; takeover?:boolean};
 type PathState = {kind:'missing'} | {kind:'link'; target:string} | {kind:'directory'; content:Snapshot};
 type PlannedPath = PathState & {stage?:string};
 interface PathChange {dest:string; before:PathState; after:PlannedPath}
@@ -1391,8 +1405,10 @@ function matchingPathState(actual: PathState, expected: PathState) {
   return same(actual,expected);
 }
 
-async function applyPathChanges(root: string, original: Manifest, next: Manifest, changes: PathChange[], backup: string, opts: BatchManagementOptions, beforeCommit?:()=>Promise<void>) {
+interface TransactionEffect {apply:()=>Promise<()=>Promise<void>>}
+async function applyPathChanges(root: string, original: Manifest, next: Manifest, changes: PathChange[], backup: string, opts: BatchManagementOptions, beforeCommit?:()=>Promise<void>, effect?:TransactionEffect) {
   const log = opts.log ?? output;
+  let undoEffect:(()=>Promise<void>)|undefined;
   const moved: Array<{effect:PathChange; old?:string; installed:boolean}> = [];
   try {
     for (const effect of changes) {
@@ -1422,9 +1438,11 @@ async function applyPathChanges(root: string, original: Manifest, next: Manifest
     for (const effect of changes) if (!matchingPathState(await pathState(effect.dest),pathFingerprint(effect.after))) throw Error('提交前目标发生变化: '+effect.dest);
     if (!same(await readManifest(root),original)) throw Error('提交前清单发生变化');
     await beforeCommit?.();
+    if(effect)undoEffect=await effect.apply();
     await saveBatchManifest(root,original,next,opts.save ?? saveManifest);
   } catch (error) {
     const failures: string[] = [];
+    if(undoEffect)try {await undoEffect();} catch(failure) {failures.push('Lark 状态恢复失败: '+errorMessage(failure));}
     for (const {effect,old,installed} of moved.reverse()) {
       const expected:PathState = installed ? pathFingerprint(effect.after) : {kind:'missing'};
       try {
@@ -1444,8 +1462,8 @@ async function applyPathChanges(root: string, original: Manifest, next: Manifest
   }
 }
 
-type GroupLoad = (entry:SkillEntry,names:string[],stage:string)=>Promise<{directory:string;commit:string}>;
-type SyncGroupOptions = ManagementOptions & {source:string; packageName:string; ref:string; version:string; replaceLocal?:boolean; cliOps?:CliPackageOps; loadGroup?:GroupLoad};
+type GroupLoad = (entry:SkillEntry,names:string[],stage:string)=>Promise<{directory:string;commit:string;official?:string[]}>;
+type SyncGroupOptions = ManagementOptions & {source:string; packageName:string; ref:string; version:string; replaceLocal?:boolean; cliOps?:CliPackageOps; loadGroup?:GroupLoad; lark?:LarkSyncOptions};
 
 async function loadSkillGroup(entry:SkillEntry,names:string[],stage:string) {
   if(entry.source===null)throw Error('本地 skill 没有远程来源，请先绑定来源');
@@ -1456,8 +1474,142 @@ async function loadSkillGroup(entry:SkillEntry,names:string[],stage:string) {
     if (warnings.length || result.failed.length) throw Error([...warnings,...result.failed.map(e=>e.message)].join('\n'));
     const commit=source.source.commit;
     if (!commit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit)) throw Error('无法核实上游提交');
-    return {directory:path.join(stage,'.agents','skills'),commit};
+    return {directory:path.join(stage,'.agents','skills'),commit,official:source.skills.map(skill=>skill.name).filter(name=>name.startsWith('lark-')).sort()};
   } finally { await source.dispose(); }
+}
+
+type LarkSyncOptions = ChangeOptions & {stateFile?:string;cliInfo?:()=>Promise<LarkCliInfo>;loadGroup?:GroupLoad;afterStateWrite?:()=>Promise<void>};
+type IgnoredLark = {agent:string;name:string;reason:'unavailable'|'missing';dest?:string};
+async function verifyIgnoredLark(root:string,ignored:IgnoredLark[]) {
+  for(const item of ignored) {
+    let current:string;
+    try {current=await targetPath(root,item.agent,item.name);}catch(error) {
+      if(item.reason==='unavailable')continue;
+      throw Error('Lark Agent 状态发生变化: '+item.agent+'/'+item.name,{cause:error});
+    }
+    if(item.reason==='unavailable' || !item.dest || !samePhysical(current,item.dest) || await statSafe(current))throw Error('先前未核验的 Lark skill 已出现或状态发生变化: '+item.agent+'/'+item.name);
+  }
+}
+
+export async function syncLarkState(root:string,opts:LarkSyncOptions={}) {
+  root=await fs.realpath(root);
+  const log=opts.log ?? output, observe=opts.cliInfo ?? observeLarkCli, file=opts.stateFile ?? larkStatePath();
+  const run=async()=>{
+    const manifest=await readManifest(root), cli=await observe();
+    const candidates:Array<{agent:string;name:string;entry:SkillEntry}>=[];
+    for(const [agent,entries] of Object.entries(manifest.entries))for(const [name,entry] of Object.entries(entries))
+      if(entry.cli?.name==='lark-cli') candidates.push({agent,name,entry});
+    if(!candidates.length)throw Error('当前环境没有由 sm 管理的 Lark skill');
+    if (!cli.official.length || new Set(cli.official).size!==cli.official.length || cli.official.some(name=>!/^lark-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name))) throw Error('lark-cli 官方 skill 列表无效');
+    const stateBefore=await captureLarkStateFile(file);
+    let prior:unknown=null;
+    if(stateBefore.bytes)try {prior=JSON.parse(stateBefore.bytes.toString('utf8'));}catch {throw Error('Lark 状态文件不是有效 JSON');}
+    const stage=await fs.mkdtemp(path.join(os.tmpdir(),'sm-lark-'));
+    try {
+      const sourceEntry:SkillEntry={source:'larksuite/cli',ref:'v'+cli.version,cli:{name:'lark-cli',version:cli.version},baseline:null};
+      const loaded=await (opts.loadGroup ?? loadSkillGroup)(sourceEntry,cli.official,stage);
+      if(!loaded.official || !same([...loaded.official].sort(),[...cli.official].sort()))throw Error('Lark CLI 与上游官方 skill 列表不一致');
+      const officialSet=new Set(cli.official);
+      for(const name of officialSet){validateName(name);if(!await snapshot(path.join(loaded.directory,name)))throw Error('上游缺少官方 skill: '+name);}
+      const verified:Array<{agent:string;name:string;entry:SkillEntry;dest:string;content:Snapshot;remote:Snapshot}>=[],ignored:IgnoredLark[]=[];
+      for(const {agent,name,entry} of candidates){
+        let dest:string;
+        try {dest=await targetPath(root,agent,name);}catch(error){ignored.push({agent,name,reason:'unavailable'});log('跳过不可访问 Agent: '+agent+' ('+errorMessage(error)+')');continue;}
+        const actual=await inspectTarget(root,name,entry,dest);
+        if(actual.kind==='missing'){ignored.push({agent,name,reason:'missing',dest});continue;}
+        if(entry.source!=='larksuite/cli' || entry.ref!=='v'+cli.version || entry.commit!==loaded.commit || entry.cli?.version!==cli.version || !entry.cliTakeover || entry.localChanges)throw Error('Lark skill 来源或版本不一致: '+agent+'/'+name);
+        const remote=await snapshot(path.join(loaded.directory,name));
+        if(!actual.content || !remote || !sameSkillContent(actual.content,remote))throw Error('Lark skill 内容不一致: '+agent+'/'+name);
+        verified.push({agent,name,entry,dest,content:actual.content,remote});
+      }
+      if(!verified.length)throw Error('没有可核实的已安装 Lark skill');
+      const evidence={version:cli.version,official:cli.official,commit:loaded.commit,managed:verified.map(item=>({name:item.name,source:item.entry.source!,ref:item.entry.ref!,commit:item.entry.commit!,actual:sha(Buffer.from(JSON.stringify(skillContent(item.content)))),upstream:sha(Buffer.from(JSON.stringify(skillContent(item.remote))))}))};
+      const state=planLarkState({before:prior,evidence,updated:[],now:'1970-01-01T00:00:00Z'});
+      const skills=[...new Set(verified.map(item=>item.name))].sort(),agents=[...new Set(verified.map(item=>item.agent))].sort();
+      const previousVersion=isRecord(prior) && typeof prior.version==='string' ? prior.version : null;
+      const review={file,parent:stateBefore.parent,missingDirectories:stateBefore.missingDirs,before:stateBefore.bytes?sha(stateBefore.bytes):null,mode:stateBefore.mode,manifest,cli,commit:loaded.commit,skills,agents,verified,ignored,state:{...state,updated_at:null}};
+      const {updated_at: _timestamp,...plannedState}=state;
+      const result={file,previousVersion,version:state.version,skills,agents,ignored,state:plannedState};
+      if (isRecord(prior) && prior.version===state.version && (!prior.source_identity || prior.source_identity==='official') && prior.official_skills_unknown!==true && same([...prior.official_skills as string[]].sort(),state.official_skills)) {log('Lark 状态已经同步');return result;}
+      log('Lark 状态: '+file+' '+(previousVersion??'缺失')+' → '+state.version+'；核实 '+skills.length+' 个 skill');
+      opts.review?.(review);
+      if(!opts.apply)return result;
+      const check=async()=>{
+        if(!same(await readManifest(root),manifest) || !same(await observe(),cli))throw Error('Lark CLI 或清单在操作期间发生变化');
+        await verifyIgnoredLark(root,ignored);
+        for(const item of verified){
+          if(!samePhysical(await targetPath(root,item.agent,item.name),item.dest))throw Error('Lark skill 目标发生变化');
+          const actual=await inspectTarget(root,item.name,item.entry,item.dest);
+          if(!sameSkillContent(actual.content,item.content))throw Error('Lark skill 内容发生变化: '+item.agent+'/'+item.name);
+        }
+      };
+      await check();
+      const raw=await rawManifest(root);
+      const backup=await createBackup(root,(raw.value??manifest) as Manifest,[],'sync-lark',[
+        ...(stateBefore.bytes?[{name:'lark-state.json',bytes:stateBefore.bytes}]:[]),
+        {name:'lark-state-info.json',bytes:Buffer.from(JSON.stringify({file,existed:stateBefore.bytes!==null,mode:stateBefore.mode},null,2)+'\n')},
+      ]);
+      await check();
+      state.updated_at=new Date().toISOString();
+      const written=await writeLarkStateFile(stateBefore,Buffer.from(JSON.stringify(state,null,2)+'\n'));
+      try {await opts.afterStateWrite?.();await check();} catch(error) {
+        try {await restoreLarkStateFile(written);}catch(rollback){throw Error(errorMessage(error)+'；Lark 状态恢复失败: '+errorMessage(rollback)+'；备份: '+backup,{cause:error});}
+        throw Error(errorMessage(error)+'；Lark 状态已恢复；备份: '+backup,{cause:error});
+      }
+      log('备份: '+backup);
+      return {...result,state,backup};
+    } finally {await fs.rm(stage,{recursive:true,force:true});}
+  };
+  return opts.apply ? withLock(root,run) : run();
+}
+
+async function prepareLinkedLark(root:string,manifest:Manifest,loaded:{directory:string;commit:string;official?:string[]},names:string[],next:Manifest,installation:Pick<CliInstallation,'bin'|'version'>,opts:Pick<SyncGroupOptions,'source'|'ref'|'version'|'lark'>,stage:string,updated=names,allowed?:Set<string>,ignored:IgnoredLark[]=[]) {
+  if(installation.bin!=='lark-cli' || opts.source!=='larksuite/cli')return undefined;
+  const config=opts.lark ?? {}, observe=config.cliInfo ?? observeLarkCli;
+  const sourceEntry:SkillEntry={source:opts.source,ref:opts.ref,cli:{name:installation.bin,version:opts.version},baseline:null};
+  const source=config.loadGroup ? await config.loadGroup(sourceEntry,names,stage) : loaded;
+  const official=source.official;
+  if(!official || !official.length || new Set(official).size!==official.length || official.some(name=>!/^lark-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) || source.commit!==loaded.commit)throw Error('无法核实目标 Lark 官方列表或提交');
+  const cli=await observe();
+  if(cli.version!==installation.version)throw Error('当前 Lark CLI 版本与登记不一致');
+  const file=config.stateFile ?? larkStatePath(),before=await captureLarkStateFile(file);
+  let prior:unknown=null;
+  if(before.bytes)try{prior=JSON.parse(before.bytes.toString('utf8'));}catch{throw Error('Lark 状态文件不是有效 JSON');}
+  const managed=[],verified:Array<{agent:string;name:string;entry:SkillEntry;dest:string;content:Snapshot}>=[];
+  for(const name of names) {
+    const content=await snapshot(path.join(loaded.directory,name));
+    if(!content)throw Error('无法核实目标 Lark skill: '+name);
+    const fingerprint=sha(Buffer.from(JSON.stringify(skillContent(content))));
+    for(const [agent,entries] of Object.entries(next.entries)){
+      const entry=entries[name];if(!entry || entry.cli?.name!==installation.bin || (allowed && !allowed.has(agent+'\0'+name)))continue;
+      managed.push({name,source:entry.source??'',ref:entry.ref??'',commit:entry.commit??'',actual:fingerprint,upstream:fingerprint});
+      verified.push({agent,name,entry,dest:await targetPath(root,agent,name),content});
+    }
+  }
+  const state=planLarkState({before:prior,evidence:{version:opts.version,commit:loaded.commit,official,managed},updated,now:'1970-01-01T00:00:00Z'});
+  if(!updated.length && isRecord(prior) && prior.version===state.version && (!prior.source_identity || prior.source_identity==='official') && prior.official_skills_unknown!==true && same([...prior.official_skills as string[]].sort(),state.official_skills))return undefined;
+  const {updated_at:_timestamp,...planned}=state;
+  const summary={file,parent:before.parent,missingDirectories:before.missingDirs,previous:before.bytes?sha(before.bytes):null,mode:before.mode,cli,commit:loaded.commit,verified:verified.map(item=>({agent:item.agent,name:item.name,dest:item.dest,content:sha(Buffer.from(JSON.stringify(skillContent(item.content))))})),ignored,state:planned};
+  const extras=[...(before.bytes?[{name:'lark-state.json',bytes:before.bytes}]:[]),{name:'lark-state-info.json',bytes:Buffer.from(JSON.stringify({file,existed:before.bytes!==null,mode:before.mode},null,2)+'\n')}];
+  const effect:TransactionEffect={apply:async()=>{
+    const current=await observe();
+    if(current.version!==opts.version || current.path!==cli.path || !same([...current.official].sort(),[...official].sort()))throw Error('升级后的 Lark CLI 与目标 skill 列表不一致');
+    const verifyContents=async()=>{
+      await verifyIgnoredLark(root,ignored);
+      for(const item of verified){
+        if(!samePhysical(await targetPath(root,item.agent,item.name),item.dest))throw Error('Lark skill 目标发生变化: '+item.agent+'/'+item.name);
+        const actual=await inspectTarget(root,item.name,item.entry,item.dest);
+        if(!sameSkillContent(actual.content,item.content))throw Error('Lark skill 内容发生变化: '+item.agent+'/'+item.name);
+      }
+    };
+    await verifyContents();
+    state.updated_at=new Date().toISOString();
+    const written=await writeLarkStateFile(before,Buffer.from(JSON.stringify(state,null,2)+'\n'));
+    try {await config.afterStateWrite?.();await verifyContents();if(!same(await observe(),current))throw Error('Lark CLI 在状态写入期间发生变化');}
+    catch(error){try{await restoreLarkStateFile(written);}catch(rollback){throw Error(errorMessage(error)+'；Lark 状态恢复失败: '+errorMessage(rollback),{cause:error});}throw error;}
+    return ()=>restoreLarkStateFile(written);
+  }};
+  return {summary,extras,effect};
 }
 
 export async function syncCliGroup(root:string,bin:string,input:string[],opts:SyncGroupOptions) {
@@ -1477,7 +1629,7 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
     if (!entries.size) throw Error('没有匹配的已接管 skill');
     if (selected.some(agent=>![...entries.values()].some(items=>items.some(item=>item.agent===agent)))) throw Error('所选 Agent 没有匹配的 CLI 绑定');
     const installation=await ops.locate(opts.packageName,bin);
-    if (await ops.version(installation)!==installation.version) throw Error('CLI 实际版本不一致');
+    if (await linkedCliVersion(ops,installation)!==installation.version) throw Error('CLI 实际版本不一致');
     if (comparePackageVersions(opts.version,installation.version)<=0) throw Error('目标 CLI 版本必须高于当前版本');
     for (const items of entries.values()) for (const {agent,entry} of items) if (entry.cli?.version!==installation.version) throw Error('已登记的 CLI 版本不一致: '+agent);
     const [release,rollback]=await Promise.all([ops.release(installation,opts.version),ops.release(installation,installation.version)]);
@@ -1548,16 +1700,57 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
         for (const [name,items] of entries) for (const {agent} of items) await protectExternal(root,original,agent,name);
       };
       await verify();
-      const result={bin,packageName:opts.packageName,previous:installation.version,version:opts.version,ref:opts.ref,commit:loaded.commit,agents:selected,names,changes:operations.map(x=>({path:x.dest,files:changeList((x.before as Extract<PathState,{kind:'directory'}>).content,(x.after as Extract<PlannedPath,{kind:'directory'}>).content)}))};
+      const lark=await prepareLinkedLark(root,original,loaded,names,next,installation,opts,temp);
+      const result={bin,packageName:opts.packageName,previous:installation.version,version:opts.version,ref:opts.ref,commit:loaded.commit,agents:selected,names,...(lark?{lark:lark.summary}:{}),changes:operations.map(x=>({path:x.dest,files:changeList((x.before as Extract<PathState,{kind:'directory'}>).content,(x.after as Extract<PlannedPath,{kind:'directory'}>).content)}))};
       opts.review?.({action:'sync-cli',root,manifest:original,selected,installation,release,rollback,result,replaceLocal:opts.replaceLocal ?? false,effects:operations.map(x=>({dest:x.dest,before:x.before,after:pathFingerprint(x.after)}))});
       if (!opts.apply) return result;
-      const backup=await backupState(root,original,operations.map(x=>x.dest),'sync-cli-'+bin);
+      const backup=await backupState(root,original,operations.map(x=>x.dest),'sync-cli-'+bin,lark?.extras);
       const linked:LinkedUpgrade={mapping:validCliMapping({name:names[0],source:opts.source,packageName:opts.packageName,bin,version:opts.version,ref:opts.ref,commit:loaded.commit}),installation,release,rollback};
-      await applyLinkedVersion(linked,ops,async verifyCliVersion=>{await verify();await applyPathChanges(root,original,next,operations,backup,opts,verifyCliVersion);},verify);
+      await applyLinkedVersion(linked,ops,async verifyCliVersion=>{await verify();await applyPathChanges(root,original,next,operations,backup,opts,verifyCliVersion,lark?.effect);},verify);
       log('备份: '+backup); return {...result,backup};
     } finally { await fs.rm(temp,{recursive:true,force:true}); }
   };
   return opts.apply ? withLock(root,run) : run();
+}
+
+async function prepareManagedLark(root:string,original:Manifest,next:Manifest,operations:PathChange[],action:ManagedBatchAction,name:string,opts:BatchManagementOptions,stage:string,linked:LinkedUpgrade|undefined) {
+  if(action==='remove' || !Object.values(next.entries).some(entries=>entries[name]?.cli?.name==='lark-cli' && entries[name].source==='larksuite/cli'))return undefined;
+  const log=opts.log ?? output,items:Array<{agent:string;name:string;entry:SkillEntry}>=[];
+  for(const [agent,entries] of Object.entries(next.entries))for(const [skill,entry] of Object.entries(entries))if(entry.cli?.name==='lark-cli')items.push({agent,name:skill,entry});
+  try {
+    const present:Array<{agent:string;name:string;entry:SkillEntry;dest:string;planned:PathState}>=[],ignored:IgnoredLark[]=[];
+    for(const item of items) {
+      let dest:string;try{dest=await targetPath(root,item.agent,item.name);}catch(error){ignored.push({agent:item.agent,name:item.name,reason:'unavailable'});log('跳过不可访问 Agent: '+item.agent+' ('+errorMessage(error)+')');continue;}
+      const change=operations.find(effect=>samePhysical(effect.dest,dest)),planned=change?.after ?? await pathState(dest);
+      if(planned.kind!=='missing')present.push({...item,dest,planned});
+      else ignored.push({agent:item.agent,name:item.name,reason:'missing',dest});
+    }
+    if(!present.length)throw Error('没有可核实的已安装 Lark skill');
+    const first=present[0].entry,version=first.cli!.version,ref=first.ref;
+    if(!ref || present.some(item=>item.entry.source!=='larksuite/cli' || item.entry.ref!==ref || item.entry.cli?.version!==version || !item.entry.cliTakeover || item.entry.localChanges)) throw Error('当前已安装 skill 的来源或版本不一致');
+    const names=[...new Set(present.map(item=>item.name))].sort();
+    const loaded=await (opts.lark?.loadGroup ?? loadSkillGroup)(first,names,stage);
+    const allowed=new Set<string>();
+    for(const item of present){
+      if(item.entry.commit!==loaded.commit)throw Error('来源提交不一致: '+item.agent+'/'+item.name);
+      let content:Snapshot|null;
+      if(item.planned.kind==='link'){
+        const canonical=await sharedLocation(root,item.name,item.entry);
+        if(!samePhysical(path.resolve(item.planned.target),path.resolve(canonical)))throw Error('共享链接不一致: '+item.agent+'/'+item.name);
+        const storeChange=operations.find(effect=>samePhysical(effect.dest,canonical));
+        content=storeChange ? storeChange.after.kind==='directory' ? storeChange.after.content : null : await snapshot(canonical);
+      }else if(item.planned.kind==='directory')content=item.planned.content;
+      else throw Error('Lark skill 在规划期间消失');
+      const remote=await snapshot(path.join(loaded.directory,item.name));
+      if(!content || !remote || !sameSkillContent(content,remote))throw Error('内容不一致: '+item.agent+'/'+item.name);
+      allowed.add(item.agent+'\0'+item.name);
+    }
+    const observe=opts.lark?.cliInfo ?? observeLarkCli,cli=await observe();
+    const installation=linked?.installation ?? {bin:'lark-cli',version:cli.version};
+    const effective={source:'larksuite/cli',ref,version,lark:opts.lark};
+    const updated=operations.length && [...allowed].some(value=>value.endsWith('\0'+name)) ? [name] : [];
+    return await prepareLinkedLark(root,original,loaded,names,next,installation,effective,stage,updated,allowed,ignored);
+  }catch(error){log('Lark 状态未同步: '+errorMessage(error));return undefined;}
 }
 
 export async function manageBatch(root: string, action: ManagedBatchAction, name: string, input: string[], opts: BatchManagementOptions = {}) {
@@ -1566,6 +1759,8 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
   root=await fs.realpath(root);
   const log=opts.log ?? output;
   if (opts.source) safeSource(opts.source);
+  if(opts.takeover && (action!=='install' || !nativeOwner(name) || !opts.source || !opts.ref || !opts.cli || !opts.cliVersion))throw Error('首次接管安装需要来源、ref、CLI 和确切版本');
+  if(opts.takeover && ((name.startsWith('lark-') && opts.cli!=='lark-cli') || (name==='agent-browser' && opts.cli!=='agent-browser')))throw Error('接管的 CLI 与 skill 不匹配');
   if (Boolean(opts.cli) !== Boolean(opts.cliVersion) || (opts.cli && !opts.ref)) throw Error('CLI 绑定需要 --cli、--cli-version 和已验证的 --ref');
   if (opts.cliVersion && !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(opts.cliVersion)) throw Error('CLI 版本必须是完整版本号');
   const run = async () => {
@@ -1623,8 +1818,9 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
         if (!planning.targets?.[agent] && !Object.keys(original.entries[agent] ?? {}).length) { planning.targets ??= {}; planning.targets[agent] = await targetRecord(agent,{}); }
         const registered=getEntry(planning,agent,name);
         const entry:SkillEntry={source:effectiveSource,ref:effectiveRef ?? null,cli:effectiveCli && effectiveCliVersion ? {name:effectiveCli,version:effectiveCliVersion} : null,
-          mode:opts.mode ?? 'shared',baseline:null};
+          mode:opts.mode ?? 'shared',baseline:null,...(opts.takeover?{cliTakeover:true}:{})};
         if (registered) {
+          if(opts.takeover && !registered.cliTakeover)throw Error('已有登记不能通过首次接管覆盖');
           if (groupKey(name,registered) !== groupKey(name,entry) || (registered.mode ?? 'copy') !== entry.mode) throw Error(agent+' 已登记其他来源、跟踪策略或模式');
           continue;
         }
@@ -1797,23 +1993,25 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       const cleanupCandidates=[...cleanup].filter(([key])=>!retainedShared.has(key) && !Object.values(next.entries).some(entries=>entries[name]?.sharedKey===key))
         .map(([,directory])=>directory).filter(directory=>[...seen.values()].some(item=>samePhysical(item.dest,directory) && item.state.kind==='directory'));
       const operations=[...changes.values()];
-      const result={targets,affected:[...affected].sort(),cleanupCandidates,cliUpgrade,
+      const lark=await prepareManagedLark(root,original,next,operations,action,name,opts,stageDirectory,linked);
+      const result={targets,affected:[...affected].sort(),cleanupCandidates,cliUpgrade,...(lark?{lark:lark.summary}:{}),
         changes:operations.map(({dest,before,after})=>({path:dest,from:before.kind,to:after.kind}))};
-      if (!linked && !changes.size && same(next,original)) return result;
+      if (!linked && !changes.size && same(next,original) && !lark) return result;
       for (const effect of operations) if (operations.some(other=>nestedPaths(other.dest,effect.dest))) throw Error('批次目标目录有嵌套关系');
       log('受影响 Agent: '+result.affected.join(', '));
       for (const directory of cleanupCandidates) log('共享内容将保留。单独使用 sm purge '+path.basename(directory)+' 预览清理。');
       opts.review?.({name,selected,manifest:original,next,states:[...seen.values()],linked,
         replaceLocal:opts.replaceLocal ?? false, effects:operations.map(effect=>({dest:effect.dest,before:effect.before,after:pathFingerprint(effect.after)})),result});
       if (!opts.apply) return result;
-      const backup=await backupState(root,original,operations.map(effect=>effect.dest),action+'-'+name);
+      const backup=await backupState(root,original,operations.map(effect=>effect.dest),action+'-'+name,lark?.extras);
       await verifyObserved();
       if (linked) {
         await applyLinkedVersion(linked,cliOps,async verify=>{
           await verifyObserved();
-          await applyPathChanges(root,original,next,operations,backup,opts,verify);
+          await applyPathChanges(root,original,next,operations,backup,opts,verify,lark?.effect);
         },verifyObserved);
-      } else await applyPathChanges(root,original,next,operations,backup,opts);
+      } else if (!operations.length && same(next,original) && lark) {await lark.effect.apply();}
+      else await applyPathChanges(root,original,next,operations,backup,opts,undefined,lark?.effect);
       log('备份: '+backup);
       return {...result,backup};
     } finally { await fs.rm(stageDirectory,{recursive:true,force:true}).catch(error=>log('暂存目录清理失败: '+errorMessage(error))); }
@@ -2339,7 +2537,7 @@ type Arguments = ReturnType<typeof parseCommand>;
 const aliases: Record<string,string> = {ls:'list', add:'add-source', c:'check', up:'update', rm:'remove'};
 const cliAction = (action = '') => Object.hasOwn(aliases, action) ? aliases[action] : action;
 type ChangeRun = (options: ChangeOptions) => Promise<unknown>;
-const changeActions = new Set(['init','target','add-source','install','update','remove','purge','adopt','share','local','bind','map-cli','sync-cli','backup-compact','backup-export','backup-rm','backup-gc','migrate','env-import','abandon']);
+const changeActions = new Set(['sync','init','target','add-source','install','update','remove','purge','adopt','share','local','bind','map-cli','sync-cli','backup-compact','backup-export','backup-rm','backup-gc','migrate','env-import','abandon']);
 type PlanStatus = 'preview' | 'no-change' | 'blocked';
 interface Approval {
   digest: string;
@@ -2381,7 +2579,7 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
   if (action !== 'update' && values['with-cli'] !== undefined) throw Error('--with-cli 仅用于 update');
   if (!['update','bind','sync-cli'].includes(action) && values['replace-local'] !== undefined) throw Error('--replace-local 仅用于 update 或 bind');
   if (!['target','adopt'].includes(action) && values['preserve-local'] !== undefined) throw Error('--preserve-local 仅用于 target 或 adopt');
-  if (action !== 'adopt' && values.takeover !== undefined) throw Error('--takeover 仅用于 adopt');
+  if (!['adopt','install'].includes(action) && values.takeover !== undefined) throw Error('--takeover 仅用于 adopt 或首次 install');
   if (action === 'init' && positionals.length === 1 && values.root) {
     return opts => init(values.root,process.env,{...opts,review:opts.review && (state => opts.review!({...state,action}))});
   }
@@ -2392,6 +2590,10 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
     const physicalRoot = await fs.realpath(root);
     return run({...opts,review: state => opts.review!({...state,action,root,physicalRoot})});
   };
+  if (action === 'sync' && name === 'lark' && positionals.length === 2) {
+    if(values.agent || values.path || values.scope || values.project || values.ref || values.mode || values.cli || values['cli-version']) throw Error('sync lark 不需要其他参数');
+    return bindRoot(opts=>syncLarkState(root,opts));
+  }
   if (action === 'abandon' && name && positionals.length === 2) {
     if(values.agent || values.path || values.scope || values.project || values.ref || values.mode || values.cli || values['cli-version'])throw Error('停止同步命令包含不适用的参数');
     return bindRoot(opts=>abandonAgent(root,name,values.in,opts));
@@ -2458,7 +2660,7 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
         throw Error('来源设置只适用于 install --source');
       }
       if (mode !== undefined && mode !== 'shared' && mode !== 'copy') throw Error('模式必须为 shared 或 copy');
-      return bindRoot(opts => manageBatch(root,action,name,agent.split(','),{...opts,source,mode,ref,cli,withCli,replaceLocal:values['replace-local'],
+      return bindRoot(opts => manageBatch(root,action,name,agent.split(','),{...opts,source,mode,ref,cli,withCli,takeover:values.takeover,replaceLocal:values['replace-local'],
         cliVersion:withCli ? undefined : values['cli-version'],upgradeVersion:withCli ? values['cli-version'] : undefined}));
     }
   }
@@ -2621,7 +2823,8 @@ const usage = [
   '写入命令直接预览；--apply 在终端确认；--apply --expect PLAN_ID --json 在宿主批准后执行',
   'sm init --root PATH | sm target AGENT [--path PATH | --scope user|global|project [--project PATH]] [--preserve-local] --apply',
   'sm add-source NAME SOURCE --agent AGENT [--ref REF --cli CLI --cli-version VERSION] [--mode shared|copy]',
-  'sm install NAME [--source SOURCE] --agent AGENTS | sm update NAME --agent AGENTS [--replace-local] [--with-cli [--cli-version VERSION]]',
+  'sm install NAME [--source SOURCE] --agent AGENTS [--takeover --ref REF --cli CLI --cli-version VERSION] | sm update NAME --agent AGENTS [--replace-local] [--with-cli [--cli-version VERSION]]',
+  'sm sync lark (验证当前环境中已管理的 Lark skills 并修复状态)',
   'sm map-cli NAME --source SOURCE --package PACKAGE --bin BIN --cli-version VERSION --ref REF',
   'sm sync-cli BIN --source SOURCE --package PACKAGE --agent AGENTS --cli-version VERSION --ref REF [--replace-local]',
   'sm rm NAME --agent AGENTS | sm purge SHARED_DIRECTORY',

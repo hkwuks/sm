@@ -136,13 +136,20 @@ async function restoreWindowsBirthtimes(stage:string,index:BackupIndex) {
   });
 }
 
-export async function createBackup(root:string,data:Manifest,paths:string[],label:string) {
+export async function createBackup(root:string,data:Manifest,paths:string[],label:string,extraFiles:Array<{name:string;bytes:Buffer}>=[]) {
+  const reserved=new Set(['manifest.json','paths.json']);
+  for(const extra of extraFiles) {
+    const name=safeRelative(extra.name);
+    if (name.includes('/') || name.startsWith('item-') || reserved.has(name)) throw Error('额外备份文件名冲突');
+    reserved.add(name);
+  }
   await prepare(root);
   const id=backupId(label+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+uid()), final=path.join(backups(root),id),pending=path.join(backups(root),'.sm-backup-'+uid());
   const cap:Capture={index:{format:'sm-backup',version:1,rootMode:0o700,rootMtimeMs:Date.now(),rootBirthtimeMs:Date.now(),dirs:[],files:[]},sources:[]};
   const records:Array<{path:string;kind:string;target?:string;copy?:string}>=[];
   const checks:Array<{path:string;capture:BackupIndex}>=[];
   addBytes(cap,'manifest.json',Buffer.from(JSON.stringify(data,null,2)+'\n'));
+  for(const extra of extraFiles) addBytes(cap,extra.name,extra.bytes);
   for(const original of new Set(paths)) {
     const info=await exists(original);
     if(!info){records.push({path:original,kind:'missing'});continue;}

@@ -180,7 +180,7 @@ sm backup-gc --json
 
 Some skills must match a specific CLI version. Do not assume a version in `SKILL.md` proves that relationship.
 
-- `lark-*` and `agent-browser` are external by default. To take over an existing skill, use `sm adopt NAME --source SOURCE --agent AGENTS --takeover --ref VERIFIED_REF --cli CLI --cli-version VERSION --json`. The CLI and version must match the installed tool.
+- `lark-*` and `agent-browser` are external by default. For a new installation, `sm install NAME --source OWNER/REPO --agent AGENTS --takeover --ref REF --cli CLI --cli-version VERSION --json` explicitly requests takeover. To take over an existing skill, use `sm adopt NAME --source SOURCE --agent AGENTS --takeover --ref VERIFIED_REF --cli CLI --cli-version VERSION --json`. The CLI and version must match the installed tool.
 - When the local tree differs from the verified upstream snapshot, `--preserve-local` records both and preserves the local files. Such entries cannot be updated or removed by default. To replace the preserved differences with upstream content, preview `sm update NAME --agent AGENTS --replace-local --json`; the applied batch backs up the original. The recorded commit identifies the upstream comparison snapshot, not an assertion that a locally modified tree is identical to that commit. Sharing identical preserved copies is supported.
 - For `agent-browser`, manage the discovery entry only; the matching runtime instructions remain available through `agent-browser skills get core`. Running `lark-cli update` separately can change managed files; inspect for conflicts before updating with sm.
 - For other skills declaring `metadata.requires.bins`, provide the verified CLI name, exact version, and matching upstream Git ref. sm checks the installed CLI version during registration, checks, and updates. Multiple declared CLIs are not supported by this general update path.
@@ -190,6 +190,17 @@ sm add-source <skill> <source> --agent codex --ref <git-ref> --cli <cli-name> --
 ```
 
 The CLI-to-ref relationship comes from an upstream declaration or an explicitly registered mapping. CLI dependencies mentioned only in prose cannot be detected automatically.
+
+### Reconcile Lark's skill status
+
+When sm manages Lark skills, it verifies the installed CLI, upstream commit, shared links and complete managed skill contents before reconciling Lark's local status. Installation, update and CLI group synchronization include the status change when the managed skills agree. If they do not, sm explains why it cannot update the status; it does not install unselected skills.
+
+```sh
+sm sync lark --json
+sm sync lark --apply
+```
+
+Use the first command to preview a status-only repair. A host-approved agent can repeat it with `--apply --expect PLAN_ID --json`; a terminal user can review and confirm with `--apply`. sm keeps the exact previous status in its deduplicated backup. The active environment's Lark configuration is used, including `LARKSUITE_CLI_CONFIG_DIR`. Avoid running `lark-cli update` as a status repair: it can change or add skills. Preview resolves the installed native binary without running a package wrapper; if the entry or binary cannot be verified, it stops rather than downloading or repairing the CLI.
 
 ### Upgrade a CLI and its skill together
 
@@ -203,7 +214,7 @@ sm update NAME --agent 'codex,claude' --with-cli --apply
 
 A maintainer can put `sm-cli-versions.json` next to `SKILL.md` in the tracked repository's default branch. The document has `version: 1`, `package`, `bin`, and a `versions` array. Each entry contains the exact CLI `version`, skill Git `ref`, and full Git `commit`. Map the version to a verified skill commit before adding the declaration.
 
-sm checks the global npm or pnpm package providing the executable on PATH, the registry metadata, and other skills bound to that command. Review the exact upgrade and recovery commands in the preview. If the skill write fails, sm attempts to restore the previous package version under the same approval and reports the final CLI and skill states. Project dependencies and lifecycle script side effects are outside this recovery scope.
+sm checks the global npm, pnpm, Yarn Classic (v1), or Bun package providing the executable on PATH, the registry metadata, and other skills bound to that command. Review the exact upgrade and recovery commands in the preview. If the skill write fails, sm attempts to restore the previous package version under the same approval and reports the final CLI and skill states. Project dependencies and lifecycle script side effects are outside this recovery scope. Yarn 2+ does not provide a persistent global install; ambiguous ownership or registry configuration blocks automatic upgrades rather than guessing. On Windows, Bun shim format v5 is verified; unknown formats and registry settings that cannot be resolved safely are rejected.
 
 > [!WARNING]
 > The published package bundles `skills` with the patched `tar` version verified by the package checks.
