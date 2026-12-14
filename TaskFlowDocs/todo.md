@@ -95,3 +95,11 @@
 - Goal: Let users explicitly declare and rebind local skills with agent-friendly choices
 - Task: `TaskFlowDocs/achieved/2026-12-14-local-skill-choice/`
 - Next action: None — completed and archived.
+
+## Synchronize verified Lark CLI skill state with sm operations across installation
+
+- ID: TF-20261214-c379f5
+- Status: done
+- Goal: Synchronize verified Lark CLI skill state with sm operations across installation methods
+- Task: `TaskFlowDocs/achieved/2026-12-14-lark-state-sync/`
+- Next action: None — completed and archived.

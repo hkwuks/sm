@@ -1,4 +1,4 @@
-import { adopt, applyInteractive, bindRemote, declareLocal, manageBatch, mapCli, remove as removeSkill, saveManifest, share, syncCliGroup } from './skillmgr.mjs';
+import { adopt, applyInteractive, bindRemote, declareLocal, manageBatch, mapCli, remove as removeSkill, saveManifest, share, syncCliGroup, syncLarkState, observeLarkCli, linkedCliVersion } from './skillmgr.mjs';
 import { exportBackup } from './backups.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -1115,7 +1115,12 @@ test('CLI group sync validates all consumers and rolls back skill trees and CLI 
     release:async(_installation,version)=>({version,integrity:'sha512-'+version,binPath:'bin/lark-cli'}),
     version:async()=>version, install:async(_installation,release)=>{version=release.version;writes.push(version);},
   };
-  const opts={source:'larksuite/cli',packageName:'@larksuite/cli',version:'1.0.1',ref:'v1.0.1',cliOps,loadGroup:async()=>({directory:remote,commit:newCommit}),log:()=>{},replaceLocal:true};
+  const stateDir=path.join(base,'lark-state');await fs.mkdir(stateDir);
+  const stateFile=path.join(stateDir,'skills-state.json');
+  const stateBefore=Buffer.from(JSON.stringify({version:'1.0.0',official_skills:names,updated_skills:names,added_official_skills:[],skipped_deleted_skills:[],updated_at:'2026-01-01T00:00:00Z'})+'\n');
+  await fs.writeFile(stateFile,stateBefore);
+  const lark={stateFile,cliInfo:async()=>({path:path.join(base,'lark-cli'),binaryPath:path.join(base,'lark-cli-native'),fingerprint:'test-cli',version,official:names}),loadGroup:async()=>({directory:remote,commit:newCommit,official:names})};
+  const opts={source:'larksuite/cli',packageName:'@larksuite/cli',version:'1.0.1',ref:'v1.0.1',cliOps,loadGroup:async()=>({directory:remote,commit:newCommit}),lark,log:()=>{},replaceLocal:true};
   const before=await readManifest(root);
   const invalid=structuredClone(before);
   invalid.entries.codex['../escape']=structuredClone(invalid.entries.codex['lark-one']);
@@ -1137,9 +1142,11 @@ test('CLI group sync validates all consumers and rolls back skill trees and CLI 
   assert.deepEqual(preview.names,names); assert.equal(version,'1.0.0'); assert.deepEqual(await readManifest(root),before);
   await assert.rejects(syncCliGroup(root,'lark-cli',agents,{...opts,apply:true,save:async(r,m)=>{await saveManifest(r,m);throw Error('injected failure')}}),/injected failure/);
   assert.deepEqual(writes,['1.0.1','1.0.0']); assert.deepEqual(await readManifest(root),before);
+  assert.deepEqual(await fs.readFile(stateFile),stateBefore);
   for (const name of names) assert.match(await fs.readFile(path.join(root,'codex','skills',name,'SKILL.md'),'utf8'),/version one/);
   const applied=await syncCliGroup(root,'lark-cli',agents,{...opts,apply:true});
   assert.ok('backup' in applied); assert.equal(version,'1.0.1');
+  assert.equal(JSON.parse(await fs.readFile(stateFile,'utf8')).version,'1.0.1');
   const after=await readManifest(root);
   for (const name of names) for (const agent of agents) {
     assert.equal(after.entries[agent][name].ref,'v1.0.1');
@@ -1167,7 +1174,9 @@ test('CLI group update forks a shared version used by another environment and ro
     release:async(_installation,v)=>({version:v,integrity:'sha512-'+v,binPath:'bin/lark-cli'}),
     version:async()=>version,install:async(_installation,release)=>{version=release.version;},
   };
-  const opts={source:'larksuite/cli',packageName:'@larksuite/cli',version:'1.0.1',ref:'v1.0.1',cliOps,loadGroup:async()=>({directory:remote,commit:newCommit}),log:()=>{},replaceLocal:true};
+  const stateDir=path.join(base,'lark-state');await fs.mkdir(stateDir);
+  const lark={stateFile:path.join(stateDir,'skills-state.json'),cliInfo:async()=>({path:path.join(base,'lark-cli'),binaryPath:path.join(base,'lark-cli-native'),fingerprint:'test-cli',version,official:[name]}),loadGroup:async()=>({directory:remote,commit:newCommit,official:[name]})};
+  const opts={source:'larksuite/cli',packageName:'@larksuite/cli',version:'1.0.1',ref:'v1.0.1',cliOps,loadGroup:async()=>({directory:remote,commit:newCommit}),lark,log:()=>{},replaceLocal:true};
   await assert.rejects(syncCliGroup(root,'lark-cli',[agent],{...opts,apply:true,save:async(r,m)=>{await saveManifest(r,m);throw Error('injected fork failure')}}),/injected fork failure/);
   assert.equal(version,'1.0.0');assert.equal(await fs.readFile(docFile,'utf8'),before);assert.equal(await fs.realpath(dest),oldStore);
   await syncCliGroup(root,'lark-cli',[agent],{...opts,apply:true});
@@ -1207,4 +1216,134 @@ test('single CLI linked update forks another environment version and restores bo
   assert.doesNotMatch(await fs.readFile(path.join(oldStore,'SKILL.md'),'utf8'),/next version/);
   const after=JSON.parse(await fs.readFile(file,'utf8'));assert.equal(after.environments.remote.entries.claude.demo.sharedKey,foreign.sharedKey);
   assert.ok(after.groups[foreign.sharedKey!]);
+});
+
+test('Lark state-only repair verifies managed trees, preserves partial installs, and backs up exact previous bytes',async t=>{
+  const {root,source,base}=await fixture(t), commit='1'.repeat(40),name='lark-doc';
+  const remote=path.join(base,'lark-upstream'),config=path.join(base,'lark-config');
+  await fs.mkdir(remote);await fs.mkdir(config);
+  for (const item of ['lark-doc','lark-mail']) await fs.cp(source,path.join(remote,item),{recursive:true});
+  for (const agent of ['codex','claude']) await fs.cp(source,path.join(root,agent,'skills',name),{recursive:true});
+  const adoptOptions={fetch:async()=>({dir:source,commit}),log:()=>{},ref:'v1.0.0',cli:'lark-cli',cliVersion:'1.0.0',getVersion:async()=> '1.0.0',apply:true,takeover:true};
+  await adopt(root,name,['codex','claude'],'larksuite/cli',adoptOptions);
+  await share(root,name,['codex','claude'],adoptOptions);
+  const recorded=await readManifest(root);recorded.entries.opencode={'lark-unused':{...structuredClone(recorded.entries.codex[name]),source:'other/old',ref:'v0.9.0'}};await saveManifest(root,recorded);
+  const file=path.join(config,'skills-state.json');
+  const previous=Buffer.from(JSON.stringify({version:'0.9.0',official_skills:['lark-doc'],updated_skills:['lark-doc'],added_official_skills:[],skipped_deleted_skills:[],updated_at:'2026-01-01T00:00:00Z'})+'\n');
+  await fs.writeFile(file,previous);
+  const options={stateFile:file,cliInfo:async()=>({path:path.join(base,'lark-cli'),binaryPath:path.join(base,'lark-cli-native'),fingerprint:'cli-fingerprint',version:'1.0.0',official:['lark-doc','lark-mail']}),loadGroup:async()=>({directory:remote,commit,official:['lark-doc','lark-mail']}),log:()=>{}};
+  await assert.rejects(syncLarkState(root,{...options,cliInfo:async()=>({path:path.join(base,'lark-cli'),binaryPath:path.join(base,'lark-cli-native'),fingerprint:'cli-fingerprint',version:'1.0.0',official:['lark-doc']})}),/官方.*列表/);
+  const preview=await syncLarkState(root,{...options,apply:false});
+  assert.equal(preview.skills.length,1);assert.deepEqual(await fs.readFile(file),previous);
+  const created=path.join(root,'opencode','skills','lark-unused');
+  const syncFs=await import('node:fs');
+  await assert.rejects(syncLarkState(root,{...options,apply:true,review:()=>syncFs.mkdirSync(created)}),/变化|出现/);
+  assert.deepEqual(await fs.readFile(file),previous);await fs.rmdir(created);
+  const installed=path.join(root,'codex','skills',name);
+  await fs.writeFile(path.join(installed,'changed.txt'),'changed');
+  await assert.rejects(syncLarkState(root,{...options,apply:true}),/不一致|修改/);
+  assert.deepEqual(await fs.readFile(file),previous);
+  await fs.unlink(path.join(installed,'changed.txt'));
+  await assert.rejects(syncLarkState(root,{...options,apply:true,afterStateWrite:async()=>{throw Error('injected after write');}}),/injected after write.*已恢复/);
+  assert.deepEqual(await fs.readFile(file),previous);
+  const result=await syncLarkState(root,{...options,apply:true});
+  assert.equal(result.state.version,'1.0.0');assert.deepEqual(result.state.updated_skills,[]);
+  assert.equal(await fs.stat(path.join(root,'codex','skills','lark-mail')).then(()=>true,()=>false),false);
+  const exported=path.join(base,'lark-backup-export');
+  assert.ok('backup' in result);
+  await exportBackup(root,path.basename(result.backup),exported,{apply:true});
+  assert.deepEqual(await fs.readFile(path.join(exported,'lark-state.json')),previous);
+});
+
+test('install reconciles Lark state in the same transaction and restores state and link on failure',async t=>{
+  const {root,source,base}=await fixture(t),name='lark-doc',commit='1'.repeat(40),agents=['codex','claude'];
+  const remote=path.join(base,'lark-source'),stateDir=path.join(base,'lark-config');await fs.mkdir(remote);await fs.mkdir(stateDir);await fs.cp(source,path.join(remote,name),{recursive:true});
+  for(const agent of agents)await fs.cp(source,path.join(root,agent,'skills',name),{recursive:true});
+  const common={fetch:async()=>({dir:source,commit}),log:()=>{},ref:'v1.0.0',cli:'lark-cli',cliVersion:'1.0.0',getVersion:async()=> '1.0.0',apply:true,takeover:true};
+  await adopt(root,name,agents,'larksuite/cli',common);await share(root,name,agents,common);
+  const recorded=await readManifest(root);recorded.entries.opencode={'lark-unused':{...structuredClone(recorded.entries.codex[name]),source:'other/old',ref:'v0.9.0'}};await saveManifest(root,recorded);
+  const dest=path.join(root,'codex','skills',name);await fs.unlink(dest);
+  const stateFile=path.join(stateDir,'skills-state.json');
+  const stateBefore=Buffer.from(JSON.stringify({version:'0.9.0',official_skills:[name],updated_skills:[name],added_official_skills:[],skipped_deleted_skills:[],updated_at:'2026-01-01T00:00:00Z'})+'\n');
+  await fs.writeFile(stateFile,stateBefore);
+  const lark={stateFile,cliInfo:async()=>({path:path.join(base,'lark-cli'),binaryPath:path.join(base,'lark-cli-native'),fingerprint:'test-cli',version:'1.0.0',official:[name]}),loadGroup:async()=>({directory:remote,commit,official:[name]})};
+  const opts={fetch:common.fetch,getVersion:common.getVersion,log:()=>{},apply:true,lark};
+  const created=path.join(root,'opencode','skills','lark-unused'),syncFs=await import('node:fs');
+  await assert.rejects(manageBatch(root,'install',name,['codex'],{...opts,review:()=>syncFs.mkdirSync(created)}),/变化|出现/);
+  assert.deepEqual(await fs.readFile(stateFile),stateBefore);await fs.rmdir(created);
+  await assert.rejects(manageBatch(root,'install',name,['codex'],{...opts,save:async(r,m)=>{await saveManifest(r,m);throw Error('injected install failure')}}),/injected install failure/);
+  assert.deepEqual(await fs.readFile(stateFile),stateBefore);assert.equal(await fs.lstat(dest).then(()=>true,()=>false),false);
+  await manageBatch(root,'install',name,['codex'],opts);
+  assert.equal(JSON.parse(await fs.readFile(stateFile,'utf8')).version,'1.0.0');assert.equal(await fs.realpath(dest),await fs.realpath(path.join(root,'claude','skills',name)));
+  await fs.writeFile(path.join(dest,'changed.txt'),'modified');await fs.writeFile(stateFile,stateBefore);
+  await assert.rejects(manageBatch(root,'update',name,agents,{...opts,replaceLocal:true,save:async(r,m)=>{await saveManifest(r,m);throw Error('injected update failure')}}),/injected update failure/);
+  assert.deepEqual(await fs.readFile(stateFile),stateBefore);assert.equal(await fs.readFile(path.join(dest,'changed.txt'),'utf8'),'modified');
+  await manageBatch(root,'update',name,agents,{...opts,replaceLocal:true});
+  assert.equal(JSON.parse(await fs.readFile(stateFile,'utf8')).version,'1.0.0');
+  assert.equal(await fs.stat(path.join(dest,'changed.txt')).then(()=>true,()=>false),false);
+  await fs.writeFile(stateFile,stateBefore);
+  let reviewed=false;
+  const noChange=await manageBatch(root,'update',name,agents,{...opts,apply:false,review:()=>{reviewed=true;}});
+  assert.equal(noChange.changes.length,0);assert.equal(reviewed,true);assert.ok('lark' in noChange);assert.deepEqual(await fs.readFile(stateFile),stateBefore);
+  const manifestBefore=await fs.readFile(path.join(root,'skill-manager','manifest.json'));
+  await manageBatch(root,'update',name,agents,opts);
+  assert.equal(JSON.parse(await fs.readFile(stateFile,'utf8')).version,'1.0.0');
+  assert.deepEqual(await fs.readFile(path.join(root,'skill-manager','manifest.json')),manifestBefore);
+});
+
+test('a fresh explicitly approved Lark installation records takeover and reconciles state',async t=>{
+  const {root,source,base}=await fixture(t),name='lark-doc',commit='1'.repeat(40);
+  const remote=path.join(base,'fresh-lark'),config=path.join(base,'fresh-config');await fs.mkdir(remote);await fs.mkdir(config);await fs.cp(source,path.join(remote,name),{recursive:true});
+  const lark={stateFile:path.join(config,'skills-state.json'),cliInfo:async()=>({path:path.join(base,'lark-cli'),binaryPath:path.join(base,'lark-cli-native'),fingerprint:'test-cli',version:'1.0.0',official:[name]}),loadGroup:async()=>({directory:remote,commit,official:[name]})};
+  const options={source:'larksuite/cli',ref:'v1.0.0',cli:'lark-cli',cliVersion:'1.0.0',takeover:true,fetch:async()=>({dir:source,commit}),getVersion:async()=> '1.0.0',lark,log:()=>{},apply:true};
+  await manageBatch(root,'install',name,['codex'],options);
+  assert.equal((await readManifest(root)).entries.codex[name].cliTakeover,true);
+  assert.equal(JSON.parse(await fs.readFile(lark.stateFile,'utf8')).version,'1.0.0');
+  assert.ok((await fs.lstat(path.join(root,'codex','skills',name))).isSymbolicLink());
+});
+
+test('Lark observation reads the actual binary without running a mutating package wrapper',async t=>{
+  const {base}=await fixture(t),dir=path.join(base,'cli-bin'),pkg=path.join(dir,'package'),marker=path.join(base,'wrapper-ran');
+  const script=path.join(pkg,'scripts','run.js'),binary=path.join(pkg,'bin','lark-cli'+(process.platform==='win32'?'.exe':''));
+  await fs.mkdir(path.dirname(script),{recursive:true});await fs.mkdir(path.dirname(binary),{recursive:true});
+  await fs.writeFile(path.join(pkg,'package.json'),JSON.stringify({name:'@larksuite/cli',bin:{'lark-cli':'scripts/run.js'}}));
+  await fs.writeFile(script,'#!/usr/bin/env node\nrequire("fs").writeFileSync('+JSON.stringify(marker)+',"ran");if(process.argv[2]==="--version")console.log("1.0.0");else console.log(JSON.stringify({ok:true,skills:[{name:"lark-doc"}]}));\n',{mode:0o755});
+  await fs.copyFile(process.execPath,binary);await fs.chmod(binary,0o755);
+  await fs.writeFile(path.join(base,'skills'),'console.log(JSON.stringify({ok:true,skills:[{name:"lark-doc"}]}));\n');
+  const shim=path.join(dir,'lark-cli'+(process.platform==='win32'?'.cmd':''));
+  if(process.platform==='win32')await fs.writeFile(shim,'@node "%~dp0\\package\\scripts\\run.js" %*\r\n');
+  else await fs.symlink(script,shim);
+  const oldPath=process.env.PATH,oldCwd=process.cwd();
+  try {
+    process.env.PATH=[dir,oldPath].join(path.delimiter);process.chdir(base);
+    const info=await observeLarkCli();
+    assert.equal(info.version,process.versions.node);assert.deepEqual(info.official,['lark-doc']);
+    assert.equal(info.binaryPath,await fs.realpath(binary));
+    await verifyCli({source:'larksuite/cli',ref:'v'+process.versions.node,cli:{name:'lark-cli',version:process.versions.node},baseline:null});
+    const {globalCliPackages}=await import('./cli-packages.mjs');
+    assert.equal(await linkedCliVersion(globalCliPackages,{manager:'npm',command:'npm',packageName:'@larksuite/cli',bin:'lark-cli',version:process.versions.node,binPath:shim,binDirectory:dir,packageDirectory:pkg,registry:'https://registry.npmjs.org/'}),process.versions.node);
+    assert.equal(await fs.stat(marker).then(()=>true,()=>false),false);
+    if(process.platform==='win32') {
+      await fs.writeFile(shim,'@rem node "%~dp0\\package\\scripts\\run.js" %*\r\n');
+      await assert.rejects(observeLarkCli(),/启动脚本/);
+      await fs.writeFile(shim,'@node "%~dp0\\package\\scripts\\run.js" %*\r\n');
+    } else {
+      await fs.unlink(shim);
+      await fs.writeFile(shim,'#!/bin/sh\nexec "$basedir/node" "$basedir_abs/package/scripts/run.js" "$@"\nexec node "$basedir_abs/package/scripts/run.js" "$@"\n',{mode:0o755});
+      const observed=await observeLarkCli();
+      assert.equal(observed.binaryPath,await fs.realpath(binary));
+      assert.equal(await fs.stat(marker).then(()=>true,()=>false),false);
+      await fs.writeFile(shim,'#!/bin/sh\n# exec node "$basedir_abs/package/scripts/run.js" "$@"\n',{mode:0o755});
+      await assert.rejects(observeLarkCli(),/启动脚本/);
+      await fs.writeFile(shim,'#!/bin/sh\nexec node "$basedir_abs/package/scripts/run.js" "$@"\n',{mode:0o755});
+    }
+    await fs.appendFile(script,'\n// wrapper changed\n');
+    assert.notEqual((await observeLarkCli()).fingerprint,info.fingerprint);
+    if(process.platform==='win32') {
+      await fs.copyFile(process.execPath,path.join(dir,'lark-cli.exe'));
+      await fs.writeFile(path.join(dir,'lark-cli.bunx'),'invalid');
+      await assert.rejects(observeLarkCli(),/Bun.*入口/);
+      assert.equal(await fs.stat(marker).then(()=>true,()=>false),false);
+    }
+  } finally {process.chdir(oldCwd);if(oldPath===undefined)delete process.env.PATH;else process.env.PATH=oldPath;}
 });

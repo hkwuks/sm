@@ -23,7 +23,18 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - name: Prepare isolated global package manager fixtures
+        run: npm run setup:manager-tests
+      - name: Run tests with real package managers
+        shell: pwsh
+        run: |
+          $fixtureEnv = Get-Content .tmp/manager-env.json -Raw | ConvertFrom-Json -AsHashtable
+          foreach ($entry in $fixtureEnv.GetEnumerator()) { Set-Item -Path "Env:$($entry.Key)" -Value $entry.Value }
+          $env:TEMP = Join-Path (Get-Location) '.tmp'
+          $env:TMP = $env:TEMP
+          $env:TMPDIR = $env:TEMP
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: npm run verify:package
 
   security:
