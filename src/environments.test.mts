@@ -73,7 +73,8 @@ test('abandoning an accessible agent keeps an independent copy and releases othe
   const {exportBackup}=await import('./backups.mjs'),backupOut=path.join(root,'backup-inspection');
   await exportBackup(root,path.basename(done.details.backup),backupOut,{apply:true});
   const records=JSON.parse(await fs.readFile(path.join(backupOut,'paths.json'),'utf8')) as Array<{path:string;copy?:string}>;
-  const saved=records.find(item=>item.path===originalStore);assert.ok(saved?.copy);
+  const candidates=await Promise.all(records.filter(item=>item.copy).map(async item=>({...item,physical:await fs.realpath(item.path)})));
+  const saved=candidates.find(item=>item.physical===originalStore);assert.ok(saved?.copy);
   assert.equal(await fs.readFile(path.join(backupOut,saved.copy,'SKILL.md'),'utf8'),old);
   assert.equal((await fs.lstat(path.join(b,'demo'))).isSymbolicLink(),false);
   const doc=JSON.parse(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'));
