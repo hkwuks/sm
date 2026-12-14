@@ -83,6 +83,23 @@ async function resolveExecutable(input:string,visited=new Set<string>()):Promise
       return {binary:resolved.binary,files:[file,sidecar,...resolved.files]};
     }
   }
+  if(process.platform!=='win32' && stat.size<=65536 && !/\.(?:js|cjs|mjs)$/i.test(file)) {
+    const handle=await fs.open(file,'r');const header=Buffer.alloc(2);let length:number;
+    try {({bytesRead:length}=await handle.read(header,0,2,0));} finally {await handle.close();}
+    if(length===2 && header.toString()==='#!') {
+      const content=await fs.readFile(file,'utf8'),candidates=new Set<string>();
+      for(const line of content.split(/\r?\n/)) {
+        const token=line.match(/^\s*exec\s+(?:node|"\$\{?basedir\}?(?:\/node)")\s+"(\$\{?basedir(?:_abs)?\}?\/[^"\r\n]+\.(?:js|cjs|mjs))"\s+"\$@"\s*$/)?.[1];
+        if(!token)continue;
+        const target=token.replace(/^\$\{basedir(?:_abs)?\}|^\$basedir(?:_abs)?(?=\/)/,path.dirname(file));
+        if(path.isAbsolute(target))candidates.add(path.resolve(target));
+      }
+      const matches=new Map<string,{binary:string;files:string[]}>();
+      for(const candidate of candidates)try {const resolved=await resolveExecutable(candidate,new Set(visited));matches.set(comparable(resolved.binary),resolved);}catch(error){if(!isMissing(error))throw error;}
+      if(matches.size!==1)throw Error('无法唯一核实 Lark CLI 启动脚本');
+      const resolved=[...matches.values()][0];return {binary:resolved.binary,files:[file,...resolved.files]};
+    }
+  }
   if(/\.(?:js|cjs|mjs)$/i.test(file))return packageBinary(file);
   const binary=await nativeBinary(file);
   return {binary,files:[binary]};

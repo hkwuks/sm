@@ -1327,6 +1327,15 @@ test('Lark observation reads the actual binary without running a mutating packag
       await fs.writeFile(shim,'@rem node "%~dp0\\package\\scripts\\run.js" %*\r\n');
       await assert.rejects(observeLarkCli(),/启动脚本/);
       await fs.writeFile(shim,'@node "%~dp0\\package\\scripts\\run.js" %*\r\n');
+    } else {
+      await fs.unlink(shim);
+      await fs.writeFile(shim,'#!/bin/sh\nexec "$basedir/node" "$basedir_abs/package/scripts/run.js" "$@"\nexec node "$basedir_abs/package/scripts/run.js" "$@"\n',{mode:0o755});
+      const observed=await observeLarkCli();
+      assert.equal(observed.binaryPath,await fs.realpath(binary));
+      assert.equal(await fs.stat(marker).then(()=>true,()=>false),false);
+      await fs.writeFile(shim,'#!/bin/sh\n# exec node "$basedir_abs/package/scripts/run.js" "$@"\n',{mode:0o755});
+      await assert.rejects(observeLarkCli(),/启动脚本/);
+      await fs.writeFile(shim,'#!/bin/sh\nexec node "$basedir_abs/package/scripts/run.js" "$@"\n',{mode:0o755});
     }
     await fs.appendFile(script,'\n// wrapper changed\n');
     assert.notEqual((await observeLarkCli()).fingerprint,info.fingerprint);

@@ -122,7 +122,7 @@ async function pointsTo(executable:string,expected:string,visited=new Set<string
   const basedir=path.dirname(executable);
   const shim=await fs.readFile(executable,'utf8');
   for (const [,token] of shim.matchAll(/"([^"\r\n]+)"/g)) {
-    const candidate=windows ? token.replace(/%~dp0|%dp0%/ig,basedir+path.sep) : token.replace(/\$\{basedir\}|\$basedir/g,basedir);
+    const candidate=windows ? token.replace(/%~dp0|%dp0%/ig,basedir+path.sep) : token.replace(/\$\{basedir(?:_abs)?\}|\$basedir(?:_abs)?(?![\w])/g,basedir);
     if (!path.isAbsolute(candidate)) continue;
     try {
       if (comparable(await fs.realpath(candidate)) === comparable(canonical)) return true;
