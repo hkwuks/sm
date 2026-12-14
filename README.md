@@ -81,7 +81,7 @@ sm env-import dsh --path /absolute/path --json  # preview importing an unassigne
 
 Migration keeps old entries whose paths do not match the current platform as unassigned, including their original target paths. Importing only records the chosen path and entries; it does not install skills. The full previous manifest is saved in a backup. Version 1 clients cannot use the migrated manifest. Separate repository checkouts have separate files; Git synchronization remains the user's responsibility.
 
-Shared updates are checked against other registered environments. A shared write is blocked when another environment on the same host or an unassigned record may use the content and cannot be verified. Shared cleanup is blocked while any environment still references it. When a CLI upgrade needs a different skill version, sm keeps the other environment's old shared version and links the current environment to a new, readable store directory. Each environment's CLI is managed locally.
+Shared updates protect registered environments on the same host. Unassigned legacy records do not block an update; sm warns that an old link may still see changes. To stop managing an agent, preview `sm abandon AGENT --json`. Use `--in ENVIRONMENT` for a different environment or `--in unassigned` for legacy records. sm archives the registration and turns accessible managed links into independent copies, with a backup. If a path cannot be accessed or is shared with another agent, it leaves the path alone and warns that it may still see changes. Apply the preview using the normal approval flow. Shared cleanup still protects unassigned records until they are explicitly abandoned. When a CLI upgrade needs a different skill version, sm keeps the other environment's old shared version and links the current environment to a new, readable store directory. Each environment's CLI is managed locally.
 
 ## Commands
 
@@ -98,6 +98,7 @@ Shared updates are checked against other registered environments. A shared write
 | `sm detect` | Detect installed agents using the `skills` API |
 | `sm find <query>` | Search skills.sh using the `skills` API |
 | `sm rm <skill> --agent <agent>` | Preview removal from one agent |
+| `sm abandon <agent>` | Stop managing an agent while preserving its installed skills |
 
 For scripting or explicit selection:
 
@@ -110,6 +111,8 @@ sm rm <skill> --agent codex --apply
 ```
 
 A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm. Removal applies to the selected registered agents. If another configured agent uses the same physical path, sm keeps that path. After the last reference is removed, shared files can be reviewed and cleaned up separately. Modified or unverifiable content stops the batch.
+
+`sm list --json` reports content changed from its remote baseline as `local`, with `historicalSource` instead of `source`. An unknown baseline is reported as `unknown-baseline`. Python `__pycache__`, `.pyc`, and `.pyo` files are ignored when comparing skill content. To replace local content and resume remote tracking, explicitly preview `sm update NAME --agent AGENTS --replace-local --json`; the approved batch backs up the original content.
 
 To move managed files with unknown baselines or local edits without changing their contents, preview `sm target AGENT --path PATH --preserve-local --json`. Apply the same command after approval. sm retains the original baseline and backs up the moved contents.
 

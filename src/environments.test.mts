@@ -50,6 +50,76 @@ test('separate environments keep distinct agents and target paths in one manifes
   assert.equal(doc.version,2);assert.deepEqual(Object.keys(doc.environments).sort(),['office-windows','office-wsl']);
 });
 
+test('abandoning an accessible agent keeps an independent copy and releases other agents',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-abandon-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--env','local','--json'])).stdout);
+  const apply=async(args:string[])=>{const view=await call(args);assert.equal(view.status,'preview');return call([...args,'--apply','--expect',view.planId]);};
+  const a=path.join(root,'codex'),b=path.join(root,'claude'),source=path.join(root,'source','demo');
+  await fs.mkdir(a);await fs.mkdir(b);await fs.mkdir(source,{recursive:true});
+  await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test\n---\none\n');
+  await apply(['target','codex','--path',a]);await apply(['target','claude','--path',b]);
+  await apply(['install','demo','--source',source,'--agent','codex,claude']);
+  const originalStore=await fs.realpath(path.join(b,'demo'));
+  const old=await fs.readFile(path.join(b,'demo','SKILL.md'),'utf8');
+  const view=await call(['abandon','claude']);assert.equal(view.status,'preview');assert.equal(view.details.independentCopies.length,1);
+  assert.equal((await fs.lstat(path.join(b,'demo'))).isSymbolicLink(),true);
+  await fs.appendFile(path.join(b,'demo','SKILL.md'),'changed during approval\n');
+  await assert.rejects(call(['abandon','claude','--apply','--expect',view.planId]));
+  assert.equal((await fs.lstat(path.join(b,'demo'))).isSymbolicLink(),true);
+  await fs.writeFile(path.join(b,'demo','SKILL.md'),old);
+  const fresh=await call(['abandon','claude']);
+  const done=await call(['abandon','claude','--apply','--expect',fresh.planId]);assert.equal(done.status,'applied');
+  const {exportBackup}=await import('./backups.mjs'),backupOut=path.join(root,'backup-inspection');
+  await exportBackup(root,path.basename(done.details.backup),backupOut,{apply:true});
+  const records=JSON.parse(await fs.readFile(path.join(backupOut,'paths.json'),'utf8')) as Array<{path:string;copy?:string}>;
+  const saved=records.find(item=>item.path===originalStore);assert.ok(saved?.copy);
+  assert.equal(await fs.readFile(path.join(backupOut,saved.copy,'SKILL.md'),'utf8'),old);
+  assert.equal((await fs.lstat(path.join(b,'demo'))).isSymbolicLink(),false);
+  const doc=JSON.parse(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'));
+  assert.equal(doc.environments.local.entries.claude,undefined);assert.equal(doc.abandoned[0].agent,'claude');
+  const inventory=await call(['envs']);assert.deepEqual(inventory.data.abandoned,[{environment:'local',agent:'claude'}]);
+  await fs.appendFile(path.join(source,'SKILL.md'),'two\n');await apply(['update','demo','--agent','codex']);
+  assert.equal(await fs.readFile(path.join(b,'demo','SKILL.md'),'utf8'),old);
+  assert.match(await fs.readFile(path.join(a,'demo','SKILL.md'),'utf8'),/two/);
+  await apply(['abandon','codex']);
+  const final=JSON.parse(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'));
+  assert.equal(final.sources.demo,undefined);
+  assert.equal(final.abandoned.find((item:{agent:string})=>item.agent==='codex').entries.demo.source,source);
+});
+
+test('an agent with only a configured target can be stopped',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-abandon-empty-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--env','local','--json'])).stdout);
+  const apply=async(args:string[])=>{const view=await call(args);assert.equal(view.status,'preview');return call([...args,'--apply','--expect',view.planId]);};
+  const target=path.join(root,'codex');await fs.mkdir(target);
+  await apply(['target','codex','--path',target]);await apply(['abandon','codex']);
+  const doc=JSON.parse(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'));
+  assert.equal(doc.environments.local.targets.codex,undefined);assert.ok((await fs.stat(target)).isDirectory());
+});
+
+test('unassigned or explicitly abandoned inaccessible agents do not block updates',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-abandon-remote-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--env','local','--json'])).stdout);
+  const apply=async(args:string[])=>{const view=await call(args);assert.equal(view.status,'preview');return call([...args,'--apply','--expect',view.planId]);};
+  const target=path.join(root,'codex'),source=path.join(root,'source','demo');await fs.mkdir(target);await fs.mkdir(source,{recursive:true});
+  await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test\n---\none\n');
+  await apply(['target','codex','--path',target]);await apply(['install','demo','--source',source,'--agent','codex']);
+  const file=path.join(root,'skill-manager','manifest.json'),doc=JSON.parse(await fs.readFile(file,'utf8'));
+  const entry=structuredClone(doc.environments.local.entries.codex.demo);
+  doc.unassigned={entries:{dsh:{demo:entry}},targets:{}};
+  doc.environments.remote={identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{claude:{kind:'custom',directory:'/home/user/.claude/skills',resolved:'/home/user/.claude/skills'}},entries:{claude:{demo:entry}}};
+  await fs.writeFile(file,JSON.stringify(doc,null,2)+'\n');
+  const stopped=await apply(['abandon','claude','--in','remote']);assert.ok(stopped.details.warnings.length);
+  await fs.appendFile(path.join(source,'SKILL.md'),'two\n');
+  const preview=await call(['update','demo','--agent','codex']);assert.equal(preview.status,'preview');
+  assert.ok(preview.lines.some((line:string)=>line.includes('待归属')));
+  await call(['update','demo','--agent','codex','--apply','--expect',preview.planId]);
+  assert.match(await fs.readFile(path.join(target,'demo','SKILL.md'),'utf8'),/two/);
+});
+
 test('legacy migration previews without writing and saves a recoverable full manifest',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-migrate-env-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const dir=path.join(root,'skill-manager');await fs.mkdir(dir);const target=path.join(root,'target');await fs.mkdir(target);
@@ -97,7 +167,7 @@ test('environments reuse a source but shared writes and cleanup protect other lo
   assert.equal(await fs.realpath(path.join(a,'demo')),await fs.realpath(path.join(b,'demo')));
   const doc=JSON.parse(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'));assert.deepEqual(doc.sources.demo,[source]);
   await fs.appendFile(path.join(source,'SKILL.md'),'two\n');
-  await assert.rejects(call('machine-windows',['update','demo','--agent','codex']), (e:unknown)=>e instanceof Error && 'stdout' in e && typeof e.stdout==='string' && /同机或待归属环境/.test(JSON.parse(e.stdout).reason));
+  await assert.rejects(call('machine-windows',['update','demo','--agent','codex']), (e:unknown)=>e instanceof Error && 'stdout' in e && typeof e.stdout==='string' && /同机环境/.test(JSON.parse(e.stdout).reason));
   await apply('machine-wsl',['rm','demo','--agent','claude']);
   await assert.rejects(call('machine-wsl',['purge','demo']), (e:unknown)=>e instanceof Error && 'stdout' in e && typeof e.stdout==='string' && /其他环境/.test(JSON.parse(e.stdout).reason));
   const remaining=await call('machine-windows',['list']);assert.ok(remaining.data.some((x:{name?:string;status:string})=>x.name==='demo'&&x.status==='installed'));

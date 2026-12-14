@@ -11,6 +11,7 @@ export interface EnvironmentManifest {
   environments:Record<string,EnvironmentState>;
   // Unassigned legacy entries remain available for explicit recovery/import.
   unassigned?:{entries:Record<string,Record<string,SkillEntry>>;targets:Record<string,TargetRecord>};
+  abandoned?:Array<{environment:string;agent:string;target?:TargetRecord;entries:Record<string,SkillEntry>}>;
 }
 const validName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const badName=new Set(['constructor','prototype','__proto__']);

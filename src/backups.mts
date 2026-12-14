@@ -111,7 +111,7 @@ async function verifyIndex(root:string,index:BackupIndex) {for(const f of index.
 // The backup format does not yet represent NTFS alternate streams. Never drop them.
 async function namedStreams(roots:string[]):Promise<string[]> {
   if(process.platform!=='win32' || !roots.length)return [];
-  const script='$ErrorActionPreference="Stop"; $roots=ConvertFrom-Json ([Console]::In.ReadToEnd()); $found=@(); foreach($root in $roots){$root=[string]$root; $items=@(Get-Item -LiteralPath $root -Force) + @(Get-ChildItem -LiteralPath $root -Recurse -Force); foreach($item in $items){$streams=@(Get-Item -LiteralPath $item.FullName -Stream * -ErrorAction Stop | Where-Object {$_.Stream -ne ":`$DATA"}); if($streams.Count){$found += $root;break}}}; ConvertTo-Json -Compress -InputObject @($found)';
+  const script='[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ErrorActionPreference="Stop"; $roots=ConvertFrom-Json ([Console]::In.ReadToEnd()); $found=@(); foreach($root in $roots){$root=[string]$root; $items=@(Get-Item -LiteralPath $root -Force) + @(Get-ChildItem -LiteralPath $root -Recurse -Force); foreach($item in $items){$streams=@(Get-Item -LiteralPath $item.FullName -Stream * -ErrorAction Stop | Where-Object {$_.Stream -ne ":`$DATA"}); if($streams.Count){$found += $root;break}}}; ConvertTo-Json -Compress -InputObject @($found)';
   return new Promise((resolve,reject)=>{
     const child=spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,stdio:['pipe','pipe','pipe']});
     let output='',errors='';
@@ -127,7 +127,7 @@ async function restoreWindowsBirthtimes(stage:string,index:BackupIndex) {
   const entries=[...index.files.map(f=>({path:path.join(stage,...f.path.split('/')),birthtimeMs:f.birthtimeMs,dir:false})),
     ...[...index.dirs].reverse().map(d=>({path:path.join(stage,...d.path.split('/')),birthtimeMs:d.birthtimeMs,dir:true})),
     {path:stage,birthtimeMs:index.rootBirthtimeMs,dir:true}];
-  const script='$ErrorActionPreference="Stop"; $rows=ConvertFrom-Json ([Console]::In.ReadToEnd()); foreach($r in $rows){$t=[DateTimeOffset]::FromUnixTimeMilliseconds([long][Math]::Round([double]$r.birthtimeMs)).UtcDateTime; if($r.dir){[IO.Directory]::SetCreationTimeUtc([string]$r.path,$t)}else{[IO.File]::SetCreationTimeUtc([string]$r.path,$t)}}';
+  const script='[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $ErrorActionPreference="Stop"; $rows=ConvertFrom-Json ([Console]::In.ReadToEnd()); foreach($r in $rows){$t=[DateTimeOffset]::FromUnixTimeMilliseconds([long][Math]::Round([double]$r.birthtimeMs)).UtcDateTime; if($r.dir){[IO.Directory]::SetCreationTimeUtc([string]$r.path,$t)}else{[IO.File]::SetCreationTimeUtc([string]$r.path,$t)}}';
   await new Promise<void>((resolve,reject)=>{
     const child=spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,stdio:['pipe','ignore','pipe']});
     let errors='';child.stderr.on('data',(chunk:Buffer)=>{errors+=chunk.toString();if(errors.length>16384)child.kill();});

@@ -81,7 +81,7 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 
 迁移会保留不属于当前系统的旧条目和原始目标路径，标为待归属。导入只登记路径和条目，不安装 skill；完整旧清单保存在备份中。旧版 sm 无法读取迁移后的清单。不同仓库副本各有自己的文件，Git 同步由用户自行维护。
 
-共享内容更新会检查其他环境的登记。如果同一主机上的其他环境或待归属条目可能使用该内容但无法核实，写入会被阻止；仍有其他环境引用时不能清理共享内容。CLI 升级需要不同 skill 版本时，sm 保留其他环境使用的旧版本，为当前环境创建可读的新共享目录并更新链接；各环境的 CLI 在本地管理。
+共享内容更新会保护同一主机上仍在管理的其他环境。待归属的旧条目不会阻止更新；sm 会提示旧链接可能仍看到共享内容变化。停止管理某个 Agent 时，先预览 `sm abandon AGENT --json`；可用 `--in ENVIRONMENT` 指定其他环境，或用 `--in unassigned` 指定待归属记录。sm 会归档登记，备份并将可访问的受管链接转成独立副本；无法访问或与其他 Agent 共用目标时保留原状，并提示可能看到后续变化。按常规审批流程应用预览。待归属记录需明确停止管理后才能清理其共享目录。CLI 升级需要不同 skill 版本时，sm 保留其他环境使用的旧版本，为当前环境创建可读的新共享目录并更新链接；各环境的 CLI 在本地管理。
 
 ## 命令
 
@@ -98,6 +98,7 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 | `sm detect` | 使用 `skills` API 检测已安装 Agent |
 | `sm find <关键词>` | 使用 `skills` API 搜索 skills.sh |
 | `sm rm <skill名> --agent <Agent>` | 预览从单个 Agent 删除 |
+| `sm abandon <Agent>` | 停止管理 Agent，保留其已安装的 skills |
 
 脚本或明确指定参数时：
 
@@ -108,6 +109,8 @@ sm update <skill名> --agent codex --apply
 sm rm <skill名> --agent codex
 sm rm <skill名> --agent codex --apply
 ```
+
+`sm list --json` 会将内容偏离远程基线的 skill 显示为 `local`，原来源位于 `historicalSource` 而非 `source`；基线未知则显示 `unknown-baseline`。比较内容时忽略 Python 的 `__pycache__`、`.pyc` 和 `.pyo` 运行时缓存。若明确要用远程内容替换本地修改并恢复跟踪，先预览 `sm update NAME --agent AGENTS --replace-local --json`；批准执行时 sm 会备份原内容。
 
 只有现有内容的完整文件树与来源一致时，登记才会记录基线。共享更新会影响指向该共享内容的所有链接；受影响列表只包括 sm 已登记的引用。sm 不会修改或同步 Vercel 锁文件。删除仅针对所选的已登记 Agent。其他已配置 Agent 使用同一物理目标时保留该路径。最后一个引用移除后，共享内容仍可单独预览和清理。内容已修改或无法验证时停止整批。
 

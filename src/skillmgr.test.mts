@@ -46,6 +46,39 @@ test('per-agent update, preview, local changes and full file tree', async t => {
   assert.equal(current['scripts/demo.js'],undefined);
 });
 
+test('local changes are classified separately from remote skills while runtime caches are ignored', async t => {
+  const {root,source,fetch,dest}=await fixture(t);
+  for (const [agent,mode] of [['codex','shared'],['claude','copy']] as const) {
+    await register(root,agent,'demo','owner/repo',{mode},fetch);
+    await update(root,agent,'demo',{fetch,apply:true,confirm:async()=>true});
+  }
+  const rows=async()=>{const result:Array<{agent:string;name?:string;status:string;source?:string;historicalSource?:string}>=[];await list(root,await readManifest(root),()=>{},row=>result.push(row));return result;};
+  await fs.mkdir(path.join(dest('codex'),'__pycache__'));
+  await fs.writeFile(path.join(dest('codex'),'__pycache__','generated.pyc'),'cache');
+  assert.equal((await rows()).find(row=>row.agent==='codex'&&row.name==='demo')?.status,'installed');
+  await fs.writeFile(path.join(dest('codex'),'SKILL.md'),'local edit');
+  await fs.writeFile(path.join(dest('claude'),'extra.txt'),'local addition');
+  for (const agent of ['codex','claude']) {
+    const row=(await rows()).find(item=>item.agent===agent&&item.name==='demo');
+    assert.equal(row?.status,'local');assert.equal(row?.source,undefined);assert.equal(row?.historicalSource,'owner/repo');
+    await assert.rejects(manageBatch(root,'update','demo',[agent],{fetch,apply:true}),/本地.*修改/);
+  }
+  await fs.writeFile(path.join(source,'SKILL.md'),'remote update');
+  await manageBatch(root,'update','demo',['claude'],{fetch,apply:true,replaceLocal:true});
+  assert.equal(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),'remote update');
+  assert.equal((await rows()).find(row=>row.agent==='claude'&&row.name==='demo')?.status,'installed');
+  const store=await fs.realpath(dest('codex'));
+  const restored=await manageBatch(root,'update','demo',['codex'],{fetch,apply:true,replaceLocal:true});
+  assert.equal(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),'remote update');
+  assert.equal((await rows()).find(row=>row.agent==='codex'&&row.name==='demo')?.status,'installed');
+  assert.ok('backup' in restored);assert.ok(restored.backup);
+  const exported=path.join(root,'restore-check');await exportBackup(root,path.basename(restored.backup),exported,{apply:true});
+  const records=JSON.parse(await fs.readFile(path.join(exported,'paths.json'),'utf8')) as Array<{path:string;copy?:string}>;
+  const old=records.find(item=>item.path===store);assert.ok(old?.copy);
+  assert.equal(await fs.readFile(path.join(exported,old.copy,'SKILL.md'),'utf8'),'local edit');
+  assert.ok((await fs.readdir(path.join(root,'skill-manager','backups'))).length>0);
+});
+
 test('unknown baseline blocks overwrite and cancel preserves original', async t => {
   const {root,source,fetch,dest} = await fixture(t);
   await fs.cp(source,dest('codex'),{recursive:true}); await fs.writeFile(path.join(dest('codex'),'SKILL.md'),'custom');
@@ -932,7 +965,7 @@ test('explicit CLI takeover preserves local changes, shares identical copies and
   await assert.rejects(removeSkill(root,'codex','lark-doc',opts),/本地差异尚未解决/);
   const rows: Array<{agent:string;name?:string;status:string;detail?:string}>=[];
   await list(root,await readManifest(root),()=>{},row=>rows.push(row));
-  assert.ok(rows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='installed' && row.detail?.includes('本地差异')));
+  assert.ok(rows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='local' && row.detail?.includes('本地内容')));
   const preview=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,apply:false,replaceLocal:true});
   assert.equal(preview.changes.length,1);
   assert.deepEqual(await snapshot(await fs.realpath(codex)),before);
@@ -952,8 +985,10 @@ test('explicit CLI takeover preserves local changes, shares identical copies and
   await fs.writeFile(path.join(await fs.realpath(codex),'external.txt'),'changed by CLI');
   const changedRows: Array<{agent:string;name?:string;status:string;detail?:string}>=[];
   await list(root,await readManifest(root),()=>{},row=>changedRows.push(row));
-  assert.ok(changedRows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='modified'));
-  await assert.rejects(manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,replaceLocal:true}),/本地修改/);
+  assert.ok(changedRows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='local'));
+  await assert.rejects(manageBatch(root,'update','lark-doc',['codex','claude'],opts),/本地修改/);
+  const reset=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,replaceLocal:true});
+  assert.ok('backup' in reset);assert.deepEqual(await snapshot(await fs.realpath(codex)),await snapshot(source));
   await fs.unlink(codex);
   await fs.mkdir(codex);
   const replacedRows: Array<{agent:string;name?:string;status:string;detail?:string}>=[];
