@@ -110,7 +110,16 @@ sm rm <skill名> --agent codex
 sm rm <skill名> --agent codex --apply
 ```
 
-`sm list --json` 会将内容偏离远程基线的 skill 显示为 `local`，原来源位于 `historicalSource` 而非 `source`；基线未知则显示 `unknown-baseline`。比较内容时忽略 Python 的 `__pycache__`、`.pyc` 和 `.pyo` 运行时缓存。若明确要用远程内容替换本地修改并恢复跟踪，先预览 `sm update NAME --agent AGENTS --replace-local --json`；批准执行时 sm 会备份原内容。
+`sm list --json` 会将内容偏离远程基线的 skill 显示为 `modified`，不会自动改变归属；基线未知则显示 `unknown-baseline`。比较内容时忽略 Python 的 `__pycache__`、`.pyc` 和 `.pyo` 运行时缓存。更新发现修改时，可以选择备份并同步远程内容，或保留文件并声明为本地 skill。已安装但来源未知的 skill 也可以声明为本地，或者指定来源绑定。
+
+```powershell
+sm local NAME --agent 'codex,claude' --json
+sm bind NAME --source OWNER/REPO --agent 'codex,claude' --json
+```
+
+以上命令只预览。按照下文审批流程应用所选预览，或在终端使用 `--apply` 查看并确认。声明共享 skill 为本地时，使用同一份共享内容的所有已登记引用（包括其他环境）一起变为本地。声明后不再有当前远程来源，原来源保存在 `historicalSource`；`sm check` 会跳过本地 skill 的远程检查。绑定时先核实来源，内容不同时可保留本地，或选择使用 `--replace-local` 预览替换；替换前会备份。网络错误或认证失败不代表 skill 是本地来源。
+
+对 Agent，受阻的 JSON 预览可能返回 `code: "LOCAL_CHANGES"` 及 `sync`、`local` 选项，或者 `code: "SOURCE_REQUIRED"` 及 `local`、`bind` 选项。询问用户，收集必要的 `requiredInputs`，然后预览选中项的 `args` 并申请执行。终端使用 `--apply` 时会显示对应选项。
 
 只有现有内容的完整文件树与来源一致时，登记才会记录基线。共享更新会影响指向该共享内容的所有链接；受影响列表只包括 sm 已登记的引用。sm 不会修改或同步 Vercel 锁文件。删除仅针对所选的已登记 Agent。其他已配置 Agent 使用同一物理目标时保留该路径。最后一个引用移除后，共享内容仍可单独预览和清理。内容已修改或无法验证时停止整批。
 

@@ -14,7 +14,7 @@ export interface TargetRecord {
 export type Snapshot = Record<string, string>;
 export interface CliRequirement { name: string; version: string }
 export interface SkillEntry {
-  source: string;
+  source: string | null;
   ref: string | null;
   cli: CliRequirement | null;
   baseline: Snapshot | null;
@@ -25,6 +25,8 @@ export interface SkillEntry {
   cliTakeover?: boolean;
   upstreamBaseline?: Snapshot;
   localChanges?: boolean;
+  historicalSource?: string;
+  historicalRef?: string | null;
 }
 export interface SharedGroup { baseline: Snapshot | null; commit: string | null; directory: string }
 export interface CliMapping {

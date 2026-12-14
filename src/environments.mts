@@ -38,6 +38,7 @@ export function migrateEnvironmentManifest(legacy:Manifest,identity:EnvironmentI
     (belongs?entries:unassigned)[agent]=structuredClone(skills);
     if(belongs)targets[agent]=structuredClone(target!);
     for(const [name,entry] of Object.entries(skills)) {
+      if(entry.source===null)continue;
       if(!sources[name])sources[name]=[];
       if(!sources[name].includes(entry.source))sources[name].push(entry.source);
     }

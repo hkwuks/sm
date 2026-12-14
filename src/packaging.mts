@@ -152,8 +152,18 @@ async function verifyPackage(archive?: string) {
       assert.equal(JSON.parse((await runCli([...stopEmpty,'--apply','--expect',emptyPreview.planId])).stdout).status,'applied');
       await writeFile(path.join(target,'SKILL.md'),skill+'local change\n');
       const rows=JSON.parse((await runCli(['list','--root',directory,'--json'])).stdout).data as Array<{agent:string;name?:string;status:string;source?:string;historicalSource?:string}>;
-      const local=rows.find(row=>row.agent==='codex' && row.name==='sm-pack-check');
+      const modified=rows.find(row=>row.agent==='codex' && row.name==='sm-pack-check');
+      assert.equal(modified?.status,'modified');assert.equal(modified?.source,source);
+      const localArgs=['local','sm-pack-check','--agent','codex','--root',directory,'--json'];
+      const localPreview=JSON.parse((await runCli(localArgs)).stdout);assert.equal(localPreview.status,'preview');
+      assert.equal(JSON.parse((await runCli([...localArgs,'--apply','--expect',localPreview.planId])).stdout).status,'applied');
+      const localRows=JSON.parse((await runCli(['list','--root',directory,'--json'])).stdout).data as typeof rows;
+      const local=localRows.find(row=>row.agent==='codex' && row.name==='sm-pack-check');
       assert.equal(local?.status,'local');assert.equal(local?.source,undefined);assert.equal(local?.historicalSource,source);
+      const bind=['bind','sm-pack-check','--source',source,'--agent','codex','--replace-local','--root',directory,'--json'];
+      const bindPreview=JSON.parse((await runCli(bind)).stdout);assert.equal(bindPreview.status,'preview');
+      assert.equal(JSON.parse((await runCli([...bind,'--apply','--expect',bindPreview.planId])).stdout).status,'applied');
+      assert.equal(await readFile(path.join(target,'SKILL.md'),'utf8'),skill);
       const profile=path.join(directory,'isolated-profile'),nativeRoot=path.join(directory,'native-root');
       await mkdir(profile);await mkdir(nativeRoot);
       const nativeEnv={USERPROFILE:profile,HOME:profile,CODEX_HOME:undefined};
@@ -163,7 +173,7 @@ async function verifyPackage(archive?: string) {
       await assert.rejects(access(nativeTarget),{code:'ENOENT'});
       assert.equal(JSON.parse((await runCli([...nativeArgs,'--apply','--expect',nativePreview.planId],nativeEnv)).stdout).status,'applied');
       assert.equal(await realpath(nativeTarget),await realpath(path.join(nativeRoot,'skill-manager','store','sm-pack-check')));
-      console.log(manager + ': packaged CLI uses tar ' + tar.version + ' and verified user defaults, adoption, sharing, batch installation and environment isolation');
+      console.log(manager + ': packaged CLI uses tar ' + tar.version + ' and verified user defaults, adoption, sharing, local declaration, remote binding and environment isolation');
     }
   } finally {
     await rm(scratch, { recursive: true, force: true });

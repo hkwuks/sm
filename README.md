@@ -112,7 +112,16 @@ sm rm <skill> --agent codex --apply
 
 A source registration records a baseline only when the entire existing file tree matches the source. Shared updates affect all links to that shared content; the displayed list only includes references registered with sm. Vercel lockfiles are not modified or synchronized with sm. Removal applies to the selected registered agents. If another configured agent uses the same physical path, sm keeps that path. After the last reference is removed, shared files can be reviewed and cleaned up separately. Modified or unverifiable content stops the batch.
 
-`sm list --json` reports content changed from its remote baseline as `local`, with `historicalSource` instead of `source`. An unknown baseline is reported as `unknown-baseline`. Python `__pycache__`, `.pyc`, and `.pyo` files are ignored when comparing skill content. To replace local content and resume remote tracking, explicitly preview `sm update NAME --agent AGENTS --replace-local --json`; the approved batch backs up the original content.
+`sm list --json` reports a remote skill changed from its baseline as `modified`; it does not silently change ownership. An unknown baseline is reported as `unknown-baseline`. Python `__pycache__`, `.pyc`, and `.pyo` files are ignored when comparing skill content. When an update finds changes, choose whether to sync the remote content (with a backup) or keep the files and declare them local. An installed skill without a known source can likewise be declared local or bound to a source you specify.
+
+```sh
+sm local NAME --agent 'codex,claude' --json
+sm bind NAME --source OWNER/REPO --agent 'codex,claude' --json
+```
+
+These commands preview changes. Apply the chosen preview using the approval flow below, or use `--apply` in a terminal to review and confirm. Declaring a shared skill local applies to all registered references to that shared content, including other environments. A local skill has no active remote source; a previous source remains as `historicalSource`, and `sm check` skips remote checks for it. Binding verifies the source first. If its content differs, choose whether to keep the local files or preview binding with `--replace-local`; replacement backs up the files. Network or authentication errors do not establish that a skill is local.
+
+For agents, a blocked JSON preview may include `code: "LOCAL_CHANGES"` with `sync` and `local` choices, or `code: "SOURCE_REQUIRED"` with `local` and `bind` choices. Ask the user, collect any `requiredInputs`, then preview the selected `args` before requesting approval. Terminal users receive equivalent choices with `--apply`.
 
 To move managed files with unknown baselines or local edits without changing their contents, preview `sm target AGENT --path PATH --preserve-local --json`. Apply the same command after approval. sm retains the original baseline and backs up the moved contents.
 
