@@ -6,6 +6,7 @@
 
 **Shared when you want it. Independent when you need it. Review before every update.**
 
+[![npm version](https://img.shields.io/npm/v/%40hkwuks%2Fsm?style=for-the-badge&logo=npm)](https://www.npmjs.com/package/@hkwuks/sm)
 [![Node.js 22.20+](https://img.shields.io/badge/Node.js-22.20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![TypeScript strict](https://img.shields.io/badge/TypeScript-strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Powered by skills](https://img.shields.io/badge/source-Vercel%20skills-111111?style=for-the-badge)](https://github.com/vercel-labs/skills)
