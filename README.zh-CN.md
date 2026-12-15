@@ -7,6 +7,7 @@
 **需要时共享，需要时独立；更新前先预览。**
 
 [![npm 版本](https://img.shields.io/npm/v/%40hkwuks%2Fsm?style=for-the-badge&logo=npm)](https://www.npmjs.com/package/@hkwuks/sm)
+[![npm 下载量](https://img.shields.io/npm/dm/%40hkwuks%2Fsm?style=for-the-badge&logo=npm)](https://www.npmjs.com/package/@hkwuks/sm)
 [![Node.js 22.20+](https://img.shields.io/badge/Node.js-22.20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![TypeScript strict](https://img.shields.io/badge/TypeScript-strict-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![基于 skills](https://img.shields.io/badge/source-Vercel%20skills-111111?style=for-the-badge)](https://github.com/vercel-labs/skills)
