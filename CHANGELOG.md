@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.11 — 2026-12-16
+
+- Add `sm help` and `-h` as global help entry points while preserving the default interactive menu.
+- Show command-specific usage, option descriptions and examples for `-h` and `--help`; reject unknown commands.
+- Update the English and Chinese READMEs and the repository sm skill with the new help workflow.
+
+The repository skill is installed separately and is not included in the npm package. Real WSL host validation remains outstanding.
+
 ## 0.0.10 — 2026-12-16
 
 - Complete the CLI help with supported commands, aliases, arguments and version-binding requirements.
