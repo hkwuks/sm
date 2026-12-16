@@ -87,20 +87,38 @@ Shared updates protect registered environments on the same host. Unassigned lega
 
 ## Commands
 
+The table covers every command. `NAME` is a skill name, `SOURCE` is a source, and `AGENTS` is a comma-separated list of agent IDs (for example, `codex,claude`). Square brackets mark optional arguments. Write commands preview by default; add `--apply` to review and confirm in a terminal. See the agent workflow below for non-interactive writes.
+
 | Command | Purpose |
 | --- | --- |
 | `sm` | Open the interactive menu |
-| `sm list` | List skills and their management status |
-| `sm add` | Interactively register a source and storage mode |
-| `sm check` | Check registered skills for updates |
-| `sm diff` | Choose a skill and preview changes |
-| `sm up` | Choose a skill, preview, and confirm an update |
-| `sm targets` | Show configured agent targets and overlaps |
-| `sm agents` | List agent IDs supported by Vercel `skills` |
-| `sm detect` | Detect installed agents using the `skills` API |
-| `sm find <query>` | Search skills.sh using the `skills` API |
-| `sm rm <skill> --agent <agent>` | Preview removal from one agent |
-| `sm abandon <agent>` | Stop managing an agent while preserving its installed skills |
+| `sm --help` / `sm --version` (`-v`) | Show usage or version |
+| `sm init --root PATH` | Configure the state root |
+| `sm agents` / `sm detect` | List supported agents / detect installed agents |
+| `sm find QUERY` | Search skills.sh |
+| `sm targets` / `sm target AGENT [--path PATH \| --scope user\|global \| --scope project --project PATH] [--preserve-local]` | Inspect targets / configure or migrate a target |
+| `sm list` (`ls`) | List skills and management status |
+| `sm add` | Interactively register a source |
+| `sm add-source NAME SOURCE --agent AGENT [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION]` (`add`) | Register a source without installing |
+| `sm install NAME --agent AGENTS [--source SOURCE] [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION] [--takeover]` | Install a registered skill, or register and install from a source |
+| `sm check [NAME] [--agent AGENT]` (`c`) | Check registered skills for updates |
+| `sm diff [NAME --agent AGENT]` | Interactively select a skill or preview its update |
+| `sm update [NAME --agent AGENTS] [--replace-local] [--with-cli [--cli-version VERSION]]` (`up`) | Interactively update, or preview an explicit batch update |
+| `sm remove [NAME --agent AGENTS]` (`rm`) | Interactively remove, or preview removal from selected agents |
+| `sm purge SHARED_DIRECTORY` | Preview cleanup of orphaned shared files |
+| `sm adopt NAME --source SOURCE --agent AGENTS [--ref REF] [--baseline-ref COMMIT] [--cli CLI --cli-version VERSION] [--takeover] [--preserve-local]` | Verify and register an existing installation |
+| `sm share NAME --agent AGENTS` | Convert compatible installations to shared links |
+| `sm local NAME --agent AGENTS` | Declare installed content local |
+| `sm bind NAME --source SOURCE --agent AGENTS [--ref REF] [--cli CLI --cli-version VERSION] [--replace-local]` | Bind local content to a verified source |
+| `sm envs` / `sm migrate` / `sm env-import AGENT [--path PATH]` | Inspect environments / migrate a version 1 manifest / import an unassigned agent |
+| `sm abandon AGENT [--in ENVIRONMENT\|unassigned]` | Stop managing an agent while preserving installed files where possible |
+| `sm backups` / `sm backup-export NAME --path DIRECTORY` | List backups / export one into a new directory |
+| `sm backup-compact` / `sm backup-rm NAME` / `sm backup-gc` | Compact legacy backups / remove a record / collect unreferenced objects |
+| `sm map-cli NAME --source SOURCE --package PACKAGE --bin BIN --cli-version VERSION --ref REF` | Register a verified CLI-to-skill version mapping |
+| `sm sync-cli BIN --source SOURCE --package PACKAGE --agent AGENTS --cli-version VERSION --ref REF [--replace-local]` | Synchronize a CLI and its registered shared skills |
+| `sm sync lark` | Reconcile the local status of managed Lark skills |
+
+Common options: `--json` emits structured output; `--root PATH` temporarily selects the state root; `--env NAME` selects an environment (also via `SKM_ENV`); `--apply --expect PLAN_ID --json` applies the exact preview after host approval. `--ref` selects a Git tracking ref and `--mode` selects shared links or independent copies. Command-specific options apply only where shown above; bare `add`, `diff`, `update`, and `remove` require an interactive terminal.
 
 For scripting or explicit selection:
 
@@ -227,7 +245,7 @@ sm does not traverse symlinks or junctions inside a skill. A directory lock prev
 
 ## Agent skill
 
-The repository includes a standalone `skills/sm/SKILL.md` for agents that use the CLI. After configuring your sm state root and Codex target, preview and confirm the installation:
+The repository includes the `skills/sm/` skill and its supporting references for agents that use the CLI. After configuring your sm state root and Codex target, preview and confirm the installation:
 
 ```sh
 sm install sm --source hkwuks/sm --agent codex --apply
