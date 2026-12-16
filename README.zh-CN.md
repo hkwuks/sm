@@ -96,7 +96,7 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 | `sm init --root PATH` | 配置状态根目录 |
 | `sm agents` / `sm detect` | 列出支持的 Agent / 检测已安装的 Agent |
 | `sm find QUERY` | 搜索 skills.sh |
-| `sm targets` / `sm target AGENT [--path PATH | --scope user\|global\|project] [--project PATH] [--preserve-local]` | 查看目标目录 / 配置或迁移目标目录 |
+| `sm targets` / `sm target AGENT [--path PATH \| --scope user\|global \| --scope project --project PATH] [--preserve-local]` | 查看目标目录 / 配置或迁移目标目录 |
 | `sm list` (`ls`) | 列出 skill 及管理状态 |
 | `sm add` | 交互式登记来源 |
 | `sm add-source NAME SOURCE --agent AGENT [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION]` (`add`) | 登记来源，不安装 |

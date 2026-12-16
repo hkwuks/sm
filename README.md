@@ -96,7 +96,7 @@ The table covers every command. `NAME` is a skill name, `SOURCE` is a source, an
 | `sm init --root PATH` | Configure the state root |
 | `sm agents` / `sm detect` | List supported agents / detect installed agents |
 | `sm find QUERY` | Search skills.sh |
-| `sm targets` / `sm target AGENT [--path PATH | --scope user\|global\|project] [--project PATH] [--preserve-local]` | Inspect targets / configure or migrate a target |
+| `sm targets` / `sm target AGENT [--path PATH \| --scope user\|global \| --scope project --project PATH] [--preserve-local]` | Inspect targets / configure or migrate a target |
 | `sm list` (`ls`) | List skills and management status |
 | `sm add` | Interactively register a source |
 | `sm add-source NAME SOURCE --agent AGENT [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION]` (`add`) | Register a source without installing |
