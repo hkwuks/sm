@@ -103,3 +103,11 @@
 - Goal: Synchronize verified Lark CLI skill state with sm operations across installation methods
 - Task: `TaskFlowDocs/achieved/2026-12-14-lark-state-sync/`
 - Next action: None — completed and archived.
+
+## 补全 sm CLI 帮助中缺失的命令参数，核对实际解析行为并验证
+
+- ID: TF-20261216-9a6488
+- Status: done
+- Goal: 补全 sm CLI 帮助中缺失的命令参数，核对实际解析行为并验证帮助准确性
+- Task: `TaskFlowDocs/achieved/2026-12-16-cli-help/`
+- Next action: None — completed and archived.

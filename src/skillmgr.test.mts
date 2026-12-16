@@ -1347,3 +1347,42 @@ test('Lark observation reads the actual binary without running a mutating packag
     }
   } finally {process.chdir(oldCwd);if(oldPath===undefined)delete process.env.PATH;else process.env.PATH=oldPath;}
 });
+
+
+test('CLI help describes command-specific options and aliases', async () => {
+  const exec = promisify(execFile);
+  const bin = fileURLToPath(new URL('./skillmgr.mjs',import.meta.url));
+  const {stdout} = await exec(process.execPath,[bin,'--help']);
+  const lines = stdout.split(/\r?\n/);
+  const commands = ['list','check','diff','find','agents','detect','targets','init','target',
+    'add-source','install','update','remove','purge','adopt','share','local','bind','sync lark',
+    'map-cli','sync-cli','envs','migrate','env-import','abandon','backups','backup-compact',
+    'backup-export','backup-rm','backup-gc'];
+  for (const command of commands) {
+    assert.match(stdout,new RegExp('sm '+command+'(?=\\s|$)'), 'missing help for '+command);
+  }
+  const options: Record<string,string[]> = {
+    adopt:['--source','--agent','--ref','--baseline-ref','--cli','--cli-version','--takeover','--preserve-local'],
+    install:['--source','--agent','--mode','--ref','--cli','--cli-version','--takeover'],
+    'add-source':['--agent','--mode','--ref','--cli','--cli-version'],
+    target:['--path','--scope','--project','--preserve-local'],
+    update:['--agent','--replace-local','--with-cli','--cli-version'],
+    bind:['--source','--agent','--ref','--cli','--cli-version','--replace-local'],
+    'sync-cli':['--source','--package','--agent','--cli-version','--ref','--replace-local'],
+    'map-cli':['--source','--package','--bin','--cli-version','--ref'],
+    abandon:['--in'],
+    'backup-export':['--path'],
+    'env-import':['--path'],
+  };
+  for (const [command,flags] of Object.entries(options)) {
+    const line = lines.find(item => item.startsWith('sm '+command+' '));
+    assert.ok(line, 'missing help for '+command);
+    for (const flag of flags) assert.match(line,new RegExp(flag+'(?![a-z-])'), command+' help omits '+flag);
+  }
+  for (const alias of ['ls','add','c','up','rm']) {
+    assert.match(stdout,new RegExp('\\b'+alias+'\\b'), 'missing alias '+alias);
+  }
+  for (const flag of ['--root','--env','--json','--apply','--expect']) assert.ok(stdout.includes(flag), 'missing common option '+flag);
+  const {stdout:commandHelp} = await exec(process.execPath,[bin,'adopt','--help']);
+  assert.equal(commandHelp,stdout);
+});
