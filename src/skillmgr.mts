@@ -2529,7 +2529,7 @@ const cliOptions = {
   source:{type:'string'}, 'baseline-ref':{type:'string'}, expect:{type:'string'},
   package:{type:'string'}, bin:{type:'string'}, 'with-cli':{type:'boolean'}, 'preserve-local':{type:'boolean'}, 'replace-local':{type:'boolean'}, takeover:{type:'boolean'},
   cli:{type:'string'}, 'cli-version':{type:'string'}, path:{type:'string'}, scope:{type:'string'},
-  project:{type:'string'}, mode:{type:'string'}, env:{type:'string'}, in:{type:'string'}, help:{type:'boolean'}, json:{type:'boolean'},
+  project:{type:'string'}, mode:{type:'string'}, env:{type:'string'}, in:{type:'string'}, help:{type:'boolean',short:'h'}, json:{type:'boolean'},
   version:{type:'boolean',short:'v'},
 } as const;
 const parseCommand = (args: string[]) => parseArgs({args, allowPositionals:true, strict:true, options:cliOptions});
@@ -2814,7 +2814,7 @@ async function runDirect(command: Arguments, args: string[]) {
 }
 
 const usage = [
-  'sm | sm --help | sm --version (-v)',
+  'sm | sm help | sm -h | sm --help | sm --version (-v)',
   'sm list',
   'sm check [NAME] [--agent AGENT]',
   'sm diff NAME --agent AGENT',
@@ -2847,13 +2847,97 @@ const usage = [
   '写入命令默认预览；--apply 在终端确认；--apply --expect PLAN_ID --json 在宿主批准后执行。',
 ].join('\n');
 
+const commandHelp: Record<string,{description:string;example:string}> = {
+  'list': {description: '列出 skill 和管理状态', example: 'sm list --json'},
+  'check': {description: '检查已登记 skill 的更新', example: 'sm check demo --agent codex --json'},
+  'diff': {description: '预览指定 skill 的更新差异', example: 'sm diff demo --agent codex --json'},
+  'find': {description: '搜索 skills.sh', example: 'sm find browser --json'},
+  'agents': {description: '列出支持的 Agent 和默认目录', example: 'sm agents --json'},
+  'detect': {description: '检测当前环境已安装的 Agent', example: 'sm detect --json'},
+  'targets': {description: '显示已配置目标目录及重合情况', example: 'sm targets --json'},
+  'init': {description: '预览初始化状态根目录', example: 'sm init --root /absolute/path --json'},
+  'target': {description: '配置或迁移 Agent 的目标目录', example: 'sm target codex --scope global --json'},
+  'add-source': {description: '仅登记 skill 来源和存储模式', example: 'sm add-source demo owner/repo --agent codex --json'},
+  'install': {description: '安装已登记 skill，或登记来源后安装', example: 'sm install demo --source owner/repo --agent codex --json'},
+  'update': {description: '预览或应用已登记 skill 的更新', example: 'sm update demo --agent codex --json'},
+  'remove': {description: '从指定 Agent 移除已登记的 skill', example: 'sm remove demo --agent codex --json'},
+  'purge': {description: '清理无引用的共享目录', example: 'sm purge demo --json'},
+  'adopt': {description: '核实已有安装并登记来源和基线', example: 'sm adopt demo --source owner/repo --agent codex --json'},
+  'share': {description: '将兼容的已有安装转为共享链接', example: 'sm share demo --agent codex --json'},
+  'local': {description: '将已有内容显式声明为本地 skill', example: 'sm local demo --agent codex --json'},
+  'bind': {description: '为本地 skill 核实并绑定远程来源', example: 'sm bind demo --source owner/repo --agent codex --json'},
+  'sync': {description: '核实已管理的 Lark skills 并同步状态', example: 'sm sync lark --json'},
+  'map-cli': {description: '登记已核实的 CLI 与 skill 版本映射', example: 'sm map-cli demo --source owner/repo --package demo-cli --bin demo --cli-version 1.0.0 --ref v1.0.0 --json'},
+  'sync-cli': {description: '联动同步 CLI 与已登记的共享 skills', example: 'sm sync-cli demo --source owner/repo --package demo-cli --agent codex --cli-version 1.0.0 --ref v1.0.0 --json'},
+  'envs': {description: '查看当前及已登记环境', example: 'sm envs --json'},
+  'migrate': {description: '预览旧版清单迁移', example: 'sm migrate --json'},
+  'env-import': {description: '将未归属的旧 Agent 导入当前环境', example: 'sm env-import codex --path /absolute/path --json'},
+  'abandon': {description: '停止管理 Agent 并尽可能保留安装内容', example: 'sm abandon codex --json'},
+  'backups': {description: '列出备份记录', example: 'sm backups --json'},
+  'backup-compact': {description: '整理旧版备份并去重', example: 'sm backup-compact --json'},
+  'backup-export': {description: '将一份备份导出到新目录', example: 'sm backup-export BACKUP_NAME --path /absolute/new-directory --json'},
+  'backup-rm': {description: '删除指定备份记录', example: 'sm backup-rm BACKUP_NAME --json'},
+  'backup-gc': {description: '清理无引用的备份对象', example: 'sm backup-gc --json'},
+};
+
+const optionHelp: Record<string,string> = {
+  '--root': '指定状态根目录',
+  '--env': '选择环境名称',
+  '--json': '输出结构化结果',
+  '--apply': '执行变更；在终端中需要确认',
+  '--expect': '提供已批准预览的 planId（与 --apply --json 一起使用）',
+  '--agent': '指定 Agent；批量命令使用逗号分隔列表',
+  '--source': '指定 skill 来源',
+  '--ref': '指定要跟踪的 Git 引用',
+  '--baseline-ref': '指定用于核实已有安装的历史提交',
+  '--cli': '指定关联 CLI；需同时指定 --cli-version 和已核实的 --ref',
+  '--cli-version': '指定 CLI 的确切版本',
+  '--mode': '选择 shared 共享链接或 copy 独立副本',
+  '--takeover': '显式接管已识别的 CLI 管理的 skill',
+  '--preserve-local': '保留本地修改或未知基线',
+  '--replace-local': '备份后用远程内容替换本地修改',
+  '--with-cli': '将已验证的 CLI 升级纳入更新',
+  '--path': '指定目录路径；target 和 env-import 需要绝对路径',
+  '--scope': '选择 user、global 或 project 目标目录',
+  '--project': '指定 project 范围的绝对项目路径',
+  '--in': '指定另一个环境或 unassigned',
+  '--package': '指定 CLI 包名',
+  '--bin': '指定 CLI 命令名',
+};
+
+function showCommandHelp(action: string) {
+  if (!Object.hasOwn(commandHelp,action)) throw Error('未知命令: ' + action);
+  const details = commandHelp[action];
+  const lines = usage.split('\n').flatMap(line => line.split(/ \| (?=sm )/));
+  const syntax = lines.find(line => line === 'sm ' + action || line.startsWith('sm ' + action + ' '));
+  if (!syntax) throw Error('命令帮助不可用: ' + action);
+  const flags = new Set([...syntax.matchAll(/--[a-z-]+/g)].map(match => match[0]));
+  flags.add('--json');
+  if (!['find','agents','detect'].includes(action)) { flags.add('--root'); flags.add('--env'); }
+  if (changeActions.has(action)) { flags.add('--apply'); flags.add('--expect'); }
+  const options = [...flags].map(flag => '  ' + flag + ': ' + optionHelp[flag]);
+  output(['用法: ' + syntax, '说明: ' + details.description, '选项:', ...options,
+    '示例: ' + details.example, ...(changeActions.has(action) ? ['写入命令默认预览。'] : [])].join('\n'));
+}
+
 export async function main(args: string[] = process.argv.slice(2)) {
   const command = parseCommand(args);
   const {values,positionals} = command;
-  if(values.env!==undefined) { environmentIdentity({name:values.env}); process.env.SKM_ENV=values.env; }
   const [raw,name] = positionals;
   const action = cliAction(raw);
-  if (values.help) { output(usage); return; }
+  if (raw === 'help') {
+    if (positionals.length !== 1) throw Error('help 不接受命令参数；请使用 COMMAND --help');
+    output(usage); return;
+  }
+  if (values.help) {
+    if (!raw) output(usage);
+    else {
+      if (action === 'sync' && name && name !== 'lark') throw Error('未知命令: sync ' + name);
+      showCommandHelp(action);
+    }
+    return;
+  }
+  if(values.env!==undefined) { environmentIdentity({name:values.env}); process.env.SKM_ENV=values.env; }
   if (values.version) {
     const pkg = JSON.parse(await fs.readFile(new URL('../package.json',import.meta.url),'utf8'));
     if (values.json) output(JSON.stringify({schema:1,version:pkg.version}));

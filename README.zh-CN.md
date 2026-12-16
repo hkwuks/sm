@@ -92,7 +92,8 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 | 命令 | 用途 |
 | --- | --- |
 | `sm` | 打开交互菜单 |
-| `sm --help` / `sm --version` (`-v`) | 查看帮助或版本 |
+| `sm help` / `sm -h` / `sm --help` | 查看完整命令帮助 |
+| `sm --version` (`-v`) | 查看版本 |
 | `sm init --root PATH` | 配置状态根目录 |
 | `sm agents` / `sm detect` | 列出支持的 Agent / 检测已安装的 Agent |
 | `sm find QUERY` | 搜索 skills.sh |
@@ -119,6 +120,8 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 | `sm sync lark` | 校对并修复已管理 Lark skill 的本地状态 |
 
 常用选项：`--json` 输出结构化结果；`--root PATH` 临时指定状态根目录；`--env NAME` 选择环境（也可用 `SKM_ENV`）；`--apply --expect PLAN_ID --json` 用于宿主批准后的精确预览执行。`--ref` 指定 Git 跟踪引用，`--mode` 选择共享链接或独立副本。具体参数仅适用于上表所示命令；无参数的 `add`、`diff`、`update`、`remove` 需要交互式终端。
+
+使用 `sm install -h` 或 `sm install --help` 查看该命令的用途、参数和示例；其他命令及别名也支持相同的帮助选项。未知命令会报错。直接运行 `sm` 仍会打开交互菜单。
 
 脚本或明确指定参数时：
 

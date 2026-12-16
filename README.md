@@ -92,7 +92,8 @@ The table covers every command. `NAME` is a skill name, `SOURCE` is a source, an
 | Command | Purpose |
 | --- | --- |
 | `sm` | Open the interactive menu |
-| `sm --help` / `sm --version` (`-v`) | Show usage or version |
+| `sm help` / `sm -h` / `sm --help` | Show the full command reference |
+| `sm --version` (`-v`) | Show the version |
 | `sm init --root PATH` | Configure the state root |
 | `sm agents` / `sm detect` | List supported agents / detect installed agents |
 | `sm find QUERY` | Search skills.sh |
@@ -119,6 +120,8 @@ The table covers every command. `NAME` is a skill name, `SOURCE` is a source, an
 | `sm sync lark` | Reconcile the local status of managed Lark skills |
 
 Common options: `--json` emits structured output; `--root PATH` temporarily selects the state root; `--env NAME` selects an environment (also via `SKM_ENV`); `--apply --expect PLAN_ID --json` applies the exact preview after host approval. `--ref` selects a Git tracking ref and `--mode` selects shared links or independent copies. Command-specific options apply only where shown above; bare `add`, `diff`, `update`, and `remove` require an interactive terminal.
+
+Use `sm install -h` or `sm install --help` for that command’s purpose, arguments, and an example; the same help options work with other commands and aliases. Unknown commands report an error. Running `sm` alone still opens the interactive menu.
 
 For scripting or explicit selection:
 
