@@ -1,103 +1,139 @@
-# Plan — sm 帮助入口与命令帮助
-> Task version: v1
+# Plan — sm 命令式入口与帮助
+> Task version: v2
 > Status: completed
 
-No spec required — 调整单个 CLI 的帮助路由及内容，同步文档和测试，管理操作语义保持不变。
+No spec required — 以现有 CLI 结构实现命令入口，保留写入和数据契约；行为及测试边界在 PRD 中明确。
 
 ## Reference Pointers
 
-- `src/skillmgr.mts`：解析器、别名、帮助和交互路由。
-- `src/skillmgr.test.mts`：真实 CLI 进程测试。
-- `README.md`、`README.zh-CN.md`、`skills/sm/SKILL.md`：用户及 Agent 说明。
-- `CONTRIBUTING.md`、`CODE_STYLE.md`、`package.json`：开发和验证规则。
+- `src/skillmgr.mts`：主入口、缺参分支、菜单、终端确认与冲突选择。
+- `src/skillmgr.test.mts`：已有菜单、冲突与真实 CLI 测试。
+- `README.md`、`README.zh-CN.md`、`skills/sm/SKILL.md`：同步用户文档。
+- `CONTRIBUTING.md`、`CODE_STYLE.md`、`package.json`：仓库规则与检查。
 
 ## Related Tasks
 
-- TF-20261216-9a6488：已归档的总帮助参数覆盖，本任务增加帮助入口与命令自身帮助。
+- TF-20261216-957085：用户对原帮助入口任务的方向修正；重开前 v1 基线从原工作区真实记录转存并验证为当前 HEAD 祖先。
 
 ## Skills / Tools Used
 
-- [PRD] Declared `agent-skills:api-and-interface-design` — 明确帮助作为用户接口的输入和行为。
-- [Plan] Declared `agent-skills:planning-and-task-breakdown` — 将测试、实现、文档和验证按依赖排序。
-- [Test] Declared `agent-skills:test-driven-development` — 使用真实 CLI 输出及只读性测试先复现再验证。
+- [PRD] Declared `agent-skills:api-and-interface-design` — 定义新的可观察 CLI 契约并保留操作安全边界。
+- [Plan] Declared `agent-skills:planning-and-task-breakdown` — 分离入口行为、冲突处理与文档验证步骤。
+- [Test] Declared `agent-skills:test-driven-development` — 先以实际进程重现差异，再验证入口、错误和确认保护。
 
 ## Capability Contributions
 
-- [PRD] `agent-skills:api-and-interface-design` | prd.md#Requirements | 明确入口、别名、错误及只读接口契约。
-- [Plan] `agent-skills:planning-and-task-breakdown` | plan.md#Steps | 将测试先行、实现、文档和检查拆为有依赖的步骤。
-- [Test] `agent-skills:test-driven-development` | plan.md#Steps | 先验证未实现入口及错误路径，再使用真实 CLI 进程复测。
+- [PRD] `agent-skills:api-and-interface-design` | prd.md#Requirements | 明确默认展示、缺参错误、冲突输出和既有确认契约。
+- [Plan] `agent-skills:planning-and-task-breakdown` | plan.md#Steps | 将 CLI 路由、菜单移除及安全回归安排为有依赖的步骤。
+- [Test] `agent-skills:test-driven-development` | plan.md#Steps | 先建立命令式行为的失败测试，再测试安全和文档一致性。
+
+## Version Inheritance
+
+- Replaced scope: v1 保留数字菜单，用户纠正后改为分组命令帮助并移除所有数字选择菜单；保留命令帮助、别名、结构化 choices 和写入保护。
+- prd.md:5 | revised | prd.md#Goal | 用户纠正默认显示并要求移除菜单。
+- prd.md:13 | revised | prd.md#Current Behavior | 用户纠正默认显示并要求移除菜单。
+- prd.md:15 | revised | prd.md#Current Behavior | 用户纠正默认显示并要求移除菜单。
+- prd.md:16 | revised | prd.md#Current Behavior | 用户纠正默认显示并要求移除菜单。
+- prd.md:18 | revised | prd.md#Requirements | 用户纠正默认显示并要求移除菜单。
+- prd.md:20 | revised | prd.md#Requirements | 用户纠正默认显示并要求移除菜单。
+- prd.md:21 | retained | prd.md#Requirements
+- prd.md:22 | retained | prd.md#Requirements
+- prd.md:23 | retained | prd.md#Requirements
+- prd.md:24 | retained | prd.md#Requirements
+- prd.md:25 | retained | prd.md#Requirements
+- prd.md:27 | revised | prd.md#Acceptance Criteria | 用户纠正默认显示并要求移除菜单。
+- prd.md:29 | revised | prd.md#Acceptance Criteria | 用户纠正默认显示并要求移除菜单。
+- prd.md:30 | retained | prd.md#Acceptance Criteria
+- prd.md:31 | retained | prd.md#Acceptance Criteria
+- prd.md:32 | retained | prd.md#Acceptance Criteria
+- prd.md:39 | revised | prd.md#In Scope | 用户纠正默认显示并要求移除菜单。
+- prd.md:41 | revised | prd.md#In Scope | 用户纠正默认显示并要求移除菜单。
+- prd.md:43 | revised | prd.md#Out of Scope | 用户纠正默认显示并要求移除菜单。
+- prd.md:45 | revised | prd.md#Out of Scope | 用户纠正默认显示并要求移除菜单。
+- prd.md:47 | retained | prd.md#Risks / Deferred Items
+- prd.md:49 | retained | prd.md#Risks / Deferred Items
+- plan.md:54 | revised | plan.md#Steps | v1 已完成的帮助测试仍是基线，菜单和冲突交互改变后必须重跑。
+- plan.md:60 | revised | plan.md#Steps | v1 已完成的帮助测试仍是基线，菜单和冲突交互改变后必须重跑。
+- plan.md:61 | revised | plan.md#Steps | v1 已完成的帮助测试仍是基线，菜单和冲突交互改变后必须重跑。
+- plan.md:62 | revised | plan.md#Steps | v1 已完成的帮助测试仍是基线，菜单和冲突交互改变后必须重跑。
+- plan.md:67 | revised | plan.md#Steps | v1 已完成的帮助测试仍是基线，菜单和冲突交互改变后必须重跑。
+- plan.md:73 | revised | plan.md#Steps | v1 已完成的帮助测试仍是基线，菜单和冲突交互改变后必须重跑。
+- plan.md:74 | revised | plan.md#Steps | v1 已完成的帮助测试仍是基线，菜单和冲突交互改变后必须重跑。
+- plan.md:75 | revised | plan.md#Steps | v1 已完成的帮助测试仍是基线，菜单和冲突交互改变后必须重跑。
 
 ## Preconditions
 
-- 仓库规则和现有帮助入口已核对；工作区已创建并附加。
-- 临时目录放在任务工作区内，验证后清理。
+- 工作区已附加，原 v1 基线从原工作区原样转存并验证；临时文件放在工作区内。
+- 前期 v1 完整验证见 old/v1/plan.md；涉及改动后全部相关验证必须重新运行。
 
 ## Plan Review
 
 - Verdict: sound
-- Coverage: Step 1 覆盖验收 1–3；Step 2 覆盖验收 4。
-- Verifiability: 通过真实 CLI 进程验证输出、退出码及隔离目录，再运行项目检查。
-- Layer ownership: 修改帮助路由、文案、对应测试及文档；不改变管理操作。
+- Coverage: Step 1 覆盖 PRD 验收 1–3；Step 2 覆盖验收 4。
+- Verifiability: 实际无终端进程和真实终端核查帮助，隔离目录验证无副作用；以回归测试核验冲突及确认。
+- Layer ownership: 仅删除数字菜单及相关契约，保留并验证底层预览、确认、备份、JSON choices；菜单测试按已改变的需求替换。
 
 ## Approval
 
 - Status: approved
 - Approved by: user
-- Approved at: 2026-12-16 19:11 +0800
-- Approved version: v1
+- Approved at: 2026-12-16 21:38 +0800
+- Approved version: v2
 - Approved scope: PRD / Plan
 
 ## Steps
 
-先写失败的行为测试，再实现帮助入口和内容，最后同步文档并运行验证。
+v1 的命令帮助能力和安全测试保留；菜单、冲突处理与默认入口发生变化，原证据见 old/v1/plan.md，必须重新测试。先写行为测试，再改路由和冲突输出，最后同步文档与验证。
 
-### Step 1 — 帮助路由与回归测试
+### Step 1 — 命令式入口与冲突处理
 
-- Goal: 为公开命令和别名提供指定帮助，同时保持交互菜单和状态不变。
-- Dependencies: 用户批准 v1 计划。
+- Goal: sm 显示分类帮助；缺参明确失败；移除数字选择菜单而保留写入确认。
+- Dependencies: 用户批准 v2。
 - Files: `src/skillmgr.mts`、`src/skillmgr.test.mts`。
 - Implementation checklist:
-  - [x] 基于真实 CLI 编写先失败的入口、命令帮助、错误和只读性测试。
-  - [x] 实现总帮助、-h 和命令帮助，保留默认交互并验证测试通过。
-- Acceptance: 满足 PRD 验收 1–3，管理操作语义不变。
-- Verification: 聚焦测试先失败后通过；检查所有命令及别名的两种帮助标志和未初始化环境。
-- Rollback: 撤销本步骤新增的帮助路由、内容和测试。
+  - [x] 以 CLI 测试先复现无参数帮助、缺参错误及无数字选择；验证未初始化、别名和 JSON 行为。
+  - [x] 移除菜单和对应死代码，按现有能力输出分类帮助；将终端冲突改成明确命令提示。
+  - [x] 替换原菜单测试并保留或改写等效冲突、备份、预览、确认和 JSON 安全回归测试。
+- Acceptance: PRD 验收 1–3 通过，无需初始化即可查看用法，写入保护未弱化。
+- Verification: 测试先失败后通过，真实 TTY 和无 TTY 均核对无等待；运行涉及冲突及确认的回归测试。
+- Rollback: 仅撤销本步骤代码及测试。
 - Status: done
 
-### Step 2 — 同步文档并验证
+### Step 2 — 同步文档与验证
 
-- Goal: 中英文 README 和项目 skill 描述相同入口，完成项目检查。
+- Goal: 两份 README 和项目 skill 反映命令式交互；完成项目检查。
 - Dependencies: Step 1。
-- Files: `README.md`、`README.zh-CN.md`、`skills/sm/SKILL.md`、任务记录。
+- Files: `README.md`、`README.zh-CN.md`、`skills/sm/SKILL.md`、相关参考文件及任务记录。
 - Implementation checklist:
-  - [x] 更新帮助入口和命令帮助的说明与示例，保持两种语言一致。
-  - [x] 执行构建、类型检查、完整测试、包验证及非阻断审计，审查差异并记录结果。
-- Acceptance: 满足 PRD 验收 4，不推广未实现的帮助入口。
-- Verification: 项目检查结果及命令输出与文档逐项对应。
-- Rollback: 撤销本步骤文档修改。
+  - [x] 移除菜单说明，给出直接检查、更新和处理冲突的命令示例。
+  - [x] 运行 typecheck、完整测试、包验证和信息性安全审计，记录跳过项及环境限制。
+- Acceptance: PRD 验收 4 通过，文档与实际输出一致。
+- Verification: 检查两语言和 skill、项目检查和最终 diff。
+- Rollback: 撤销本步骤文档改动。
 - Status: done
 
 ## Checkpoints
 
-- Step 1 通过后再同步文档并执行项目检查。
+- Step 1 完成并通过针对性测试后，执行完整检查。
 
 ## Verification / Review
 
-- 2026-12-16 Step 2: 文档、测试、类型、安全及 npm 和本机 pnpm 包验证完成，限制已记录。
+- 2026-12-16 Step 2: 双语文档、skill、完整测试、npm 与本机 pnpm 包验证完成；原命令限制已记录。
 
-- 2026-12-16 Step 1: 帮助测试先因 -h 失败，修复后所有命令及别名通过；真实终端默认菜单验证通过。
+- 2026-12-16 Step 1: 真实终端及非终端入口、缺参、冲突提示、命令转义和确认保护测试通过。
 
-- 新增行为测试先因 -h 不可用失败；修复后覆盖所有公开命令、别名、短长选项、错误与未初始化只读行为，专项测试通过。
-- 真实终端中直接运行 sm 显示原菜单，输入 0 正常退出。
-- npm test：132 项，125 通过，7 项因隔离包管理器夹具或 Windows 符号链接权限跳过；0 失败。此后仅调整两条路径说明并补充多词错误测试，重建及专项测试通过。
-- npm run build、npm run typecheck 通过；skill-creator 验证通过；npm audit --audit-level=high 报告 0 个漏洞。
-- npm run verify:package：npm 全套通过；pnpm 引导下载长时间无进展，已中止原命令。随后使用本机 pnpm 12.16.1，在临时副本中仅替换 pnpm 启动方式，保留原有全部断言并通过完整 pnpm 包验证。另行隔离安装同一包并验证命令帮助。
-- 修改归属：CLI 仅变更帮助解析及展示；测试根据新契约更新了原有“命令帮助等于总帮助”的断言，未修改管理操作或夹具。
+- v1 的原计划和验证保留在 old/v1/plan.md。
+- v2 新测试先因默认菜单和冲突数字提示失败，修改后命令入口、别名、缺参、JSON、无状态、显式冲突命令与确认保护的 8 项专项测试通过。
+- Windows PowerShell 对带空格和单引号的建议命令实测可正确解析；真实 TTY 中 sm 输出分组命令后立即退出，sm up 缺参显示用法并返回 1。
+- npm test：132 项，125 通过、7 项因可选包管理器夹具或 Windows 符号链接权限跳过、0 失败；完整测试启动后仅收紧 PowerShell 命令参数转义，最终代码已重建并重跑全部专项测试。
+- npm ci、npm run build、npm run typecheck、skill-creator 验证和 git diff --check 通过；npm audit --audit-level=high 报告 0 个漏洞。
+- npm run verify:package 的 npm 部分通过；pnpm 引导重复下载被停止，原命令返回非零。对最终包另用本机 pnpm 12.16.1 运行原验证逻辑的全部 pnpm 断言，结果通过；临时副本只替换启动方式和验证管理器，未改变断言。
+- 改动归属：移除原菜单、子菜单和冲突数字选择；以 CLI 行为测试替换不再适用的菜单测试，保留并验证显式预览、终端确认、备份、JSON choices 和回滚保护。
 
 ## Change Log
 
-- 2026-12-16 v1 — 按用户确认整理帮助入口及命令帮助设计。
-- 2026-12-16 v1 — 实现帮助路由、命令参数说明并完成专项及完整测试；包验证完成。
+- 2026-12-16 v2 — 用户纠正默认界面含义，重新设计命令式入口并移除数字菜单。
+- 2026-12-16 v2 — 完成命令式入口、安全回归、文档同步和包验证；收紧建议命令的 PowerShell 参数转义。
 
 ## Follow-ups
 
@@ -105,4 +141,5 @@ No spec required — 调整单个 CLI 的帮助路由及内容，同步文档和
 
 ## Version History
 
-- v1 — 计划中。
+- v1 — 已发布的帮助入口实现，保留了菜单。
+- v2 — 根据用户纠正改为命令式入口，等待批准。

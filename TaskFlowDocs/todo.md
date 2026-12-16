@@ -112,10 +112,10 @@
 - Task: `TaskFlowDocs/achieved/2026-12-16-cli-help/`
 - Next action: None — completed and archived.
 
-## 保留 sm 交互菜单并增加 help 命令和短帮助参数，支持命令自
+## 将 sm 默认入口改为命令式帮助并移除数字菜单
 
 - ID: TF-20261216-957085
 - Status: done
-- Goal: 保留 sm 交互菜单并增加 help 命令和短帮助参数，支持命令自身帮助
+- Goal: 将 sm 默认入口改为命令式帮助并移除数字菜单，保留命令帮助与写入确认
 - Task: `TaskFlowDocs/achieved/2026-12-16-cli-help-entry/`
 - Next action: None — completed and archived.
