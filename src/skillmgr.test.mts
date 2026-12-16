@@ -1384,5 +1384,44 @@ test('CLI help describes command-specific options and aliases', async () => {
   }
   for (const flag of ['--root','--env','--json','--apply','--expect']) assert.ok(stdout.includes(flag), 'missing common option '+flag);
   const {stdout:commandHelp} = await exec(process.execPath,[bin,'adopt','--help']);
-  assert.equal(commandHelp,stdout);
+  assert.match(commandHelp,/sm adopt/);
+  assert.notEqual(commandHelp,stdout);
+});
+
+test('help entry points are command-specific, read-only and reject unknown commands', {timeout:120000}, async t => {
+  const exec = promisify(execFile);
+  const bin = fileURLToPath(new URL('./skillmgr.mjs',import.meta.url));
+  const base = await fs.mkdtemp(path.join(os.tmpdir(),'sm-help-'));
+  t.after(() => fs.rm(base,{recursive:true,force:true}));
+  const env = {...process.env,SKILLMGR_ROOT:path.join(base,'missing-root'),SKILLMGR_CONFIG_HOME:path.join(base,'config')};
+  const run = (args: string[]) => exec(process.execPath,[bin,...args],{cwd:base,env});
+  const general = (await run(['--help'])).stdout;
+  assert.equal((await run(['-h'])).stdout,general);
+  assert.equal((await run(['help'])).stdout,general);
+  const commands = ['list','check','diff','find','agents','detect','targets','init','target',
+    'add-source','install','update','remove','purge','adopt','share','local','bind','sync',
+    'map-cli','sync-cli','envs','migrate','env-import','abandon','backups','backup-compact',
+    'backup-export','backup-rm','backup-gc','ls','add','c','up','rm'];
+  for (const command of commands) {
+    const long = (await run([command,'--help'])).stdout;
+    const short = (await run([command,'-h'])).stdout;
+    assert.equal(short,long,command+' short help differs');
+    assert.notEqual(long,general,command+' shows general help');
+    assert.match(long,/用法[:：]/,command+' lacks usage');
+    assert.match(long,/选项[:：]/,command+' lacks option descriptions');
+    assert.doesNotMatch(long,/undefined/,command+' has an undocumented option');
+    assert.match(long,/示例[:：]/,command+' lacks example');
+    if (command === 'install') assert.match(long,/--mode:.*shared.*copy/);
+  }
+  assert.equal((await run(['sync','lark','-h'])).stdout,(await run(['sync','--help'])).stdout);
+  for (const args of [['unknown','-h'],['unknown','--help'],['constructor','--help'],['sync','unknown','--help']]) {
+    await assert.rejects(run(args),error => {
+      assert.ok(error instanceof Error && 'code' in error && error.code !== 0);
+      assert.ok('stderr' in error && typeof error.stderr === 'string');
+      assert.match(error.stderr,/未知命令/);
+      return true;
+    });
+  }
+  for (const args of [['h'],['help','install']]) await assert.rejects(run(args));
+  assert.deepEqual(await fs.readdir(base),[]);
 });

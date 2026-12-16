@@ -7,7 +7,7 @@ description: Manage coding-agent skills with the sm CLI, including discovery, in
 
 Use sm to manage skill sources and installations across coding agents while keeping per-agent target directories. It can share a single stored copy through links or keep independent copies. It can also adopt existing installations, detect changes, preserve local work, manage backups and environments, and coordinate skills tied to CLI versions. Respond in the user's language.
 
-The installed CLI can differ from this skill: run `sm --help` when its commands or options are uncertain. `sm`, `sk`, and `skillmgr` are aliases; on Windows use `sm.cmd` if PowerShell blocks script execution.
+The installed CLI can differ from this skill: use `sm help`, `sm -h`, or `sm --help` for the overall command reference; use `sm install -h` or `sm install --help` for a specific command. Unknown commands return an error. `sm`, `sk`, and `skillmgr` are aliases; on Windows use `sm.cmd` if PowerShell blocks script execution.
 
 ## Choose the operation
 
