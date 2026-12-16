@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.10 — 2026-12-16
+
+- Complete the CLI help with supported commands, aliases, arguments and version-binding requirements.
+- Expand English and Chinese command references and reorganize the repository sm skill around user workflows.
+- Add regression coverage for command and option discovery in CLI help.
+
+The repository skill is installed separately and is not included in the npm package. Real WSL host validation remains outstanding.
+
 ## 0.0.9 — 2026-12-14
 
 - Reconcile Lark's skill state after verified installs, updates and CLI-linked operations; add `sm sync lark` for state-only repair, with backup and rollback.
