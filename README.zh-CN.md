@@ -87,20 +87,38 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 
 ## 命令
 
+下表覆盖所有命令；`NAME` 是 skill 名称，`SOURCE` 是来源，`AGENTS` 是逗号分隔的 Agent ID（例如 `codex,claude`），方括号表示可选参数。写入类命令默认只预览；在终端加 `--apply` 才会显示确认并执行。完整的 Agent 执行方式见下文。
+
 | 命令 | 用途 |
 | --- | --- |
 | `sm` | 打开交互菜单 |
-| `sm list` | 列出 skill 和管理状态 |
-| `sm add` | 交互式登记来源和存储方式 |
-| `sm check` | 检查已登记 skill 的更新 |
-| `sm diff` | 选择 skill 并预览差异 |
-| `sm up` | 选择 skill、预览并确认更新 |
-| `sm targets` | 查看 Agent 目录及重合情况 |
-| `sm agents` | 列出 Vercel `skills` 支持的 Agent ID |
-| `sm detect` | 使用 `skills` API 检测已安装 Agent |
-| `sm find <关键词>` | 使用 `skills` API 搜索 skills.sh |
-| `sm rm <skill名> --agent <Agent>` | 预览从单个 Agent 删除 |
-| `sm abandon <Agent>` | 停止管理 Agent，保留其已安装的 skills |
+| `sm --help` / `sm --version` (`-v`) | 查看帮助或版本 |
+| `sm init --root PATH` | 配置状态根目录 |
+| `sm agents` / `sm detect` | 列出支持的 Agent / 检测已安装的 Agent |
+| `sm find QUERY` | 搜索 skills.sh |
+| `sm targets` / `sm target AGENT [--path PATH | --scope user\|global\|project] [--project PATH] [--preserve-local]` | 查看目标目录 / 配置或迁移目标目录 |
+| `sm list` (`ls`) | 列出 skill 及管理状态 |
+| `sm add` | 交互式登记来源 |
+| `sm add-source NAME SOURCE --agent AGENT [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION]` (`add`) | 登记来源，不安装 |
+| `sm install NAME --agent AGENTS [--source SOURCE] [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION] [--takeover]` | 安装已登记的 skill，或登记来源并安装 |
+| `sm check [NAME] [--agent AGENT]` (`c`) | 检查已登记 skill 的更新 |
+| `sm diff [NAME --agent AGENT]` | 交互选择 skill 或预览指定 skill 的更新 |
+| `sm update [NAME --agent AGENTS] [--replace-local] [--with-cli [--cli-version VERSION]]` (`up`) | 交互式更新，或预览指定的批量更新 |
+| `sm remove [NAME --agent AGENTS]` (`rm`) | 交互式删除，或预览从指定 Agent 删除 |
+| `sm purge SHARED_DIRECTORY` | 预览清理无引用的共享文件 |
+| `sm adopt NAME --source SOURCE --agent AGENTS [--ref REF] [--baseline-ref COMMIT] [--cli CLI --cli-version VERSION] [--takeover] [--preserve-local]` | 核实并登记已有安装 |
+| `sm share NAME --agent AGENTS` | 将兼容的已有安装转换为共享链接 |
+| `sm local NAME --agent AGENTS` | 将已有内容声明为本地 skill |
+| `sm bind NAME --source SOURCE --agent AGENTS [--ref REF] [--cli CLI --cli-version VERSION] [--replace-local]` | 将本地内容绑定到经核实的来源 |
+| `sm envs` / `sm migrate` / `sm env-import AGENT [--path PATH]` | 查看环境 / 迁移旧版清单 / 导入未归属的 Agent |
+| `sm abandon AGENT [--in ENVIRONMENT\|unassigned]` | 停止管理 Agent，尽可能保留已安装文件 |
+| `sm backups` / `sm backup-export NAME --path DIRECTORY` | 列出备份 / 将一份备份导出到新目录 |
+| `sm backup-compact` / `sm backup-rm NAME` / `sm backup-gc` | 整理旧备份 / 删除记录 / 清理无引用对象 |
+| `sm map-cli NAME --source SOURCE --package PACKAGE --bin BIN --cli-version VERSION --ref REF` | 登记已核实的 CLI 与 skill 版本映射 |
+| `sm sync-cli BIN --source SOURCE --package PACKAGE --agent AGENTS --cli-version VERSION --ref REF [--replace-local]` | 联动同步 CLI 与其已登记的共享 skill |
+| `sm sync lark` | 校对并修复已管理 Lark skill 的本地状态 |
+
+常用选项：`--json` 输出结构化结果；`--root PATH` 临时指定状态根目录；`--env NAME` 选择环境（也可用 `SKM_ENV`）；`--apply --expect PLAN_ID --json` 用于宿主批准后的精确预览执行。`--ref` 指定 Git 跟踪引用，`--mode` 选择共享链接或独立副本。具体参数仅适用于上表所示命令；无参数的 `add`、`diff`、`update`、`remove` 需要交互式终端。
 
 脚本或明确指定参数时：
 
@@ -227,7 +245,7 @@ sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写�
 
 ## Agent skill
 
-仓库提供独立的 `skills/sm/SKILL.md`，用于指导 Agent 使用该 CLI。配置好 sm 状态根目录和 Codex 目标目录后，可以预览并确认安装。
+仓库提供 `skills/sm/` skill 及其参考文件，用于指导 Agent 使用该 CLI。配置好 sm 状态根目录和 Codex 目标目录后，可以预览并确认安装。
 
 ```sh
 sm install sm --source hkwuks/sm --agent codex --apply
