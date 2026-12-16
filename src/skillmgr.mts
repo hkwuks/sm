@@ -2398,132 +2398,6 @@ export async function init(rootArg: string | undefined, env: NodeJS.ProcessEnv =
   await fs.writeFile(path.join(parent,path.basename(file)), JSON.stringify({version:1,root}, null, 2) + '\n', {flag:'wx'});
   log('已配置目录: ' + root);
 }
-export type InteractiveAction = 'list' | 'add' | 'check' | 'diff' | 'update' | 'targets' | 'remove';
-export interface InteractiveDeps { list: typeof list; register: typeof register; update: typeof update; readManifest: typeof readManifest; configureTarget: typeof configureTarget; showTargets: typeof showTargets; remove?: typeof remove }
-export async function interactive(root: string, ask: Ask, initialAction: InteractiveAction | null = null, deps: InteractiveDeps = {list, register, update, readManifest, configureTarget, showTargets}, log: Log = output) {
-  async function selectAgent() {
-    const configured = await deps.readManifest(root);
-    const options = [...new Set([...agents, ...Object.keys(configured.targets ?? {})])];
-    log('选择 Agent：');
-    options.forEach((agent, i) => log(`  ${i + 1}. ${agent}`));
-    const answer = (await ask('序号或其他 Agent ID（0 返回）: ')).trim();
-    if (answer === '0' || !answer) return null;
-    const n = Number(answer);
-    if (Number.isInteger(n)) {
-      if (n < 1 || n > options.length) throw Error('无效的 Agent 序号');
-      return options[n - 1];
-    }
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(answer)) throw Error('无效的 Agent ID');
-    return answer;
-  }
-  async function selectTracked() {
-    const data = await deps.readManifest(root);
-    const items = Object.entries(data.entries).flatMap(([agent, entries]) => Object.keys(entries).map(name => ({agent, name})));
-    if (!items.length) { log('还没有登记来源，请先选择添加。'); return null; }
-    log('选择已登记的 skill：');
-    items.forEach((item, i) => log(`  ${i + 1}. ${item.agent} / ${item.name}`));
-    const answer = (await ask('序号（0 返回）: ')).trim();
-    if (answer === '0' || !answer) return null;
-    const n = Number(answer);
-    if (!Number.isInteger(n) || n < 1 || n > items.length) throw Error('无效的 skill 序号');
-    return items[n - 1];
-  }
-  async function run(action: InteractiveAction) {
-    if (action === 'list') return deps.list(root, await deps.readManifest(root), log);
-    if (action === 'targets') {
-      await deps.showTargets(root, log);
-      const agent = await selectAgent(); if (!agent) return;
-      log('  1. 自定义目录\n  2. Vercel 全局默认目录\n  3. Vercel 项目默认目录\n  0. 返回');
-      const kind = (await ask('请选择: ')).trim();
-      if (!kind || kind === '0') return;
-      let target:TargetOptions;
-      if (kind === '1') target={directory:(await ask('安装目录绝对路径: ')).trim()};
-      else if (kind === '2') target={scope:'global'};
-      else if (kind === '3') target={scope:'project',project:(await ask('项目根目录绝对路径: ')).trim()};
-      else throw Error('无效的目录选项');
-      const data=await deps.readManifest(root);
-      if (!Object.keys(data.entries[agent] ?? {}).length) return deps.configureTarget(root,agent,target);
-      return deps.configureTarget(root,agent,target,{apply:true,confirm:async()=> (await ask('确认备份并迁移该 Agent 的受管理 skill？输入 yes 继续: ')).trim().toLowerCase() === 'yes'});
-    }
-
-    if (action === 'add') {
-      const agent = await selectAgent(); if (!agent) return;
-      const name = validateName((await ask('Skill 名称: ')).trim());
-      const source = (await ask('来源（例如 owner/repo）: ')).trim();
-      const choice = (await ask('存放方式（回车共享，输入 c 独立副本）: ')).trim().toLowerCase();
-      if (choice && choice !== 'c') throw Error('请输入 c 或回车');
-      const mode = choice === 'c' ? 'copy' : 'shared';
-      const cli = (await ask('关联 CLI 名称（没有则直接回车）: ')).trim();
-      const cliVersion = cli ? (await ask('已核实匹配的 CLI 完整版本: ')).trim() : undefined;
-      const ref = (await ask(cli ? '已核实匹配的来源 Git ref: ' : '来源 Git ref（跟随默认分支则回车）: ')).trim() || undefined;
-      await deps.register(root, agent, name, source, {cli: cli || undefined, cliVersion, ref, mode});
-      return;
-    }
-    if (action === 'check') {
-      const data = await deps.readManifest(root), errors = []; let count = 0;
-      for (const [agent, entries] of Object.entries(data.entries)) for (const name of Object.keys(entries)) {
-        if (entries[name].source === null || entries[name].localChanges) { count++; log(`${agent}/${name}: 本地 skill，跳过远程检查。`); continue; }
-        count++; try { await deps.update(root, agent, name, {details:false}); } catch (err) { errors.push(`${agent}/${name}: ${errorMessage(err)}`); }
-      }
-      if (!count) log('还没有登记来源，请先选择添加。');
-      if (errors.length) log(errors.join('\n'));
-      return;
-    }
-    if (action === 'remove') {
-      const chosen = await selectTracked(); if (!chosen) return;
-      return (deps.remove ?? remove)(root,chosen.agent,chosen.name,{
-        apply:true,
-        confirm:async () => (await ask('确认删除该 Agent 的登记和目标？输入 yes 继续: ')).trim().toLowerCase() === 'yes',
-        confirmShared:async () => (await ask('同时删除最后的共享内容？输入 yes 删除，其他输入保留: ')).trim().toLowerCase() === 'yes'
-      });
-    }
-    if (action === 'diff' || action === 'update') {
-      const chosen = await selectTracked(); if (!chosen) return;
-      return deps.update(root, chosen.agent, chosen.name, {apply: action === 'update', confirm: async () => (await ask('确认按以上差异更新？输入 yes 继续: ')).trim().toLowerCase() === 'yes'});
-    }
-  }
-  if (initialAction) { await run(initialAction); return; }
-  while (true) {
-    log('\nSkill 管理\n  1. 查看列表\n  2. 添加来源\n  3. 检查更新\n  4. 查看差异\n  5. 更新 skill\n  6. 管理安装目录\n  7. 删除 skill\n  0. 退出');
-    const answer = (await ask('请选择: ')).trim();
-    if (!answer || answer === '0') return;
-    const actions: Record<string, InteractiveAction> = {'1':'list','2':'add','3':'check','4':'diff','5':'update','6':'targets','7':'remove'};
-    const action = actions[answer];
-    if (!action) { log('请输入 0 到 7。'); continue; }
-    try { await run(action); } catch (err) { log('错误: ' + errorMessage(err)); }
-  }
-}
-async function openMenu(root: string, action?: InteractiveAction) {
-  if (!process.stdin.isTTY) throw Error('交互菜单需要终端，请使用 --help 查看参数形式');
-  const rl = createInterface({input:process.stdin, output:process.stdout});
-  const ask: Ask = q => rl.question(q);
-  const change = (args: string[]) => applyInteractive([...args,'--root',root],ask);
-  const deps: InteractiveDeps = {
-    list, readManifest, showTargets,
-    register: async (_root,agent,name,source,options = {}) => {
-      const args = ['add-source',name,source,'--agent',agent];
-      if (options.mode) args.push('--mode',options.mode);
-      if (options.ref) args.push('--ref',options.ref);
-      if (options.cli && options.cliVersion) args.push('--cli',options.cli,'--cli-version',options.cliVersion);
-      await change(args);
-    },
-    configureTarget: async (_root,agent,options) => {
-      const args = ['target',agent];
-      if (options.directory) args.push('--path',options.directory);
-      if (options.scope) args.push('--scope',options.scope);
-      if (options.project) args.push('--project',options.project);
-      await change(args);
-    },
-    update: async (_root,agent,name,opts) => {
-      if (opts?.apply) await change(['update',name,'--agent',agent]);
-      else await update(root,agent,name,opts);
-    },
-    remove: async (_root,agent,name) => change(['remove',name,'--agent',agent]),
-  };
-  try { await interactive(root,ask,action,deps); } finally { rl.close(); }
-}
-
-
 const cliOptions = {
   root:{type:'string'}, agent:{type:'string'}, apply:{type:'boolean'}, ref:{type:'string'},
   source:{type:'string'}, 'baseline-ref':{type:'string'}, expect:{type:'string'},
@@ -2703,12 +2577,23 @@ async function preview(args: string[], run?: ChangeRun, details = true): Promise
   return {result,approval};
 }
 
+function commandArgument(value: string) {
+  const safe = cleanReviewLine(value);
+  if (/^--[a-z-]+$/.test(safe) || /^[a-zA-Z0-9_./][a-zA-Z0-9_./:@=,+-]*$/.test(safe)) return safe;
+  if (process.platform === 'win32') return '\'' + safe.replace(/'/g, "''") + '\'';
+  return '\'' + safe.replace(/'/g, "'\\''") + '\'';
+}
+
 function printPreview(result: Preview, log: Log = output) {
   for (const line of result.lines) log(cleanReviewLine(line));
   if (result.reason) log(cleanReviewLine(result.reason));
-  for(const [index,choice] of (result.choices??[]).entries())log(`${index+1}. ${cleanReviewLine(choice.label)} ${JSON.stringify(choice.args)}`);
+  for (const choice of result.choices ?? []) {
+    const args = choice.requiredInputs?.includes('source') ? [...choice.args,'--source','SOURCE'] : choice.args;
+    log(cleanReviewLine(choice.label) + ': sm ' + args.map(commandArgument).join(' '));
+    if (choice.requiredInputs?.includes('source')) log('请将 SOURCE 替换为已核实的来源。');
+  }
+  if (result.choices?.length) log('先运行所需命令预览；确认后加 --apply 并在终端确认。');
 }
-
 function cleanReviewLine(line: string) {
   return stripVTControlCharacters(line).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,'?');
 }
@@ -2746,28 +2631,6 @@ export async function applyInteractive(args: string[], ask: Ask, log: Log = outp
   const run = await mutation(parseCommand(args));
   const {result:plan,approval} = await preview(args,run);
   printPreview(plan,log);
-  if(plan.choices?.length){
-    const options=[];
-    for(const choice of plan.choices){
-      if(choice.requiredInputs?.length){options.push({choice});continue;}
-      const checked=await preview(choice.args);
-      log('选项预览: '+choice.label);printPreview(checked.result,log);
-      options.push({choice,checked});
-    }
-    const answer=(await ask('选择要执行的选项（输入序号，0 取消）: ')).trim();
-    if(!answer || answer==='0'){log('已取消操作。');return;}
-    const number=Number(answer);
-    if(!Number.isInteger(number) || number<1 || number>options.length)throw Error('无效的选项');
-    const selected=options[number-1];
-    if(selected.choice.requiredInputs?.includes('source')){
-      const source=(await ask('远程来源（例如 owner/repo）: ')).trim();if(!source)throw Error('远程来源不能为空');
-      return applyInteractive([...selected.choice.args,'--source',source],ask,log);
-    }
-    if(!selected.checked || selected.checked.result.status==='blocked')throw Error(selected.checked?.result.reason ?? '该选项不可执行');
-    if(!selected.checked.approval)return;
-    const selectedRun=await mutation(parseCommand(selected.choice.args));
-    await applyConfirmed(selected.checked.approval,selectedRun,log);return;
-  }
   if (plan.status === 'blocked') throw Error(plan.reason);
   if (!approval) return;
   if ((await ask('确认以上变更？输入 yes 继续: ')).trim().toLowerCase() !== 'yes') throw Error('已取消操作');
@@ -2841,7 +2704,7 @@ const usage = [
   'sm backup-export NAME --path DIRECTORY',
   'sm backup-rm NAME | sm backup-gc',
   '别名：ls = list，add = add-source，c = check，up = update，rm = remove',
-  'sm、sm add、sm diff、sm up、sm rm 不带参数时打开交互菜单；AGENTS 为逗号分隔的 Agent 列表。',
+  '直接运行 sm 查看常用命令；AGENTS 为逗号分隔的 Agent 列表。',
   '通用选项：--root PATH 指定状态根目录；--env NAME 选择环境；--json 输出结构化结果。',
   'CLI 绑定需要同时指定 --ref、--cli 和 --cli-version；install --takeover 还需要 --source。',
   '写入命令默认预览；--apply 在终端确认；--apply --expect PLAN_ID --json 在宿主批准后执行。',
@@ -2905,12 +2768,44 @@ const optionHelp: Record<string,string> = {
   '--bin': '指定 CLI 命令名',
 };
 
-function showCommandHelp(action: string) {
-  if (!Object.hasOwn(commandHelp,action)) throw Error('未知命令: ' + action);
-  const details = commandHelp[action];
+function commandSyntax(action: string) {
   const lines = usage.split('\n').flatMap(line => line.split(/ \| (?=sm )/));
   const syntax = lines.find(line => line === 'sm ' + action || line.startsWith('sm ' + action + ' '));
   if (!syntax) throw Error('命令帮助不可用: ' + action);
+  return syntax;
+}
+
+const commandSummary = [
+  '用法: sm <command> [options]',
+  '',
+  '查看和查找:',
+  '  list       列出 skill 和管理状态',
+  '  find       搜索 skills.sh',
+  '  check      检查已登记 skill 的更新',
+  '  diff       预览 skill 更新差异',
+  '',
+  '管理 skills:',
+  '  add        登记 skill 来源',
+  '  install    安装 skill',
+  '  update     更新 skill',
+  '  remove     从 Agent 移除 skill',
+  '  adopt      接管已有安装',
+  '  share      共享兼容的 skill',
+  '',
+  '配置和维护:',
+  '  init       配置状态根目录',
+  '  target     配置 Agent 安装目录',
+  '  targets    查看已配置的目录',
+  '  envs       查看环境',
+  '  backups    查看备份',
+  '',
+  '运行 sm help 查看全部命令；运行 sm <command> -h 查看命令用法。',
+].join('\n');
+
+function showCommandHelp(action: string) {
+  if (!Object.hasOwn(commandHelp,action)) throw Error('未知命令: ' + action);
+  const details = commandHelp[action];
+  const syntax = commandSyntax(action);
   const flags = new Set([...syntax.matchAll(/--[a-z-]+/g)].map(match => match[0]));
   flags.add('--json');
   if (!['find','agents','detect'].includes(action)) { flags.add('--root'); flags.add('--env'); }
@@ -2943,6 +2838,21 @@ export async function main(args: string[] = process.argv.slice(2)) {
     if (values.json) output(JSON.stringify({schema:1,version:pkg.version}));
     else output(pkg.version);
     return;
+  }
+  if (!action) { output(commandSummary); return; }
+  if (['add-source','diff','update','remove'].includes(action)) {
+    const missing: string[] = [];
+    if (!name) missing.push('NAME');
+    if (action === 'add-source' && !positionals[2]) missing.push('SOURCE');
+    if (!values.agent) missing.push('--agent');
+    if (missing.length) {
+      const reason = '缺少必要参数: ' + missing.join(', ');
+      const syntax = commandSyntax(action);
+      if (values.json) output(JSON.stringify({schema:1,action,status:'blocked',reason,usage:syntax}));
+      else console.error('错误: ' + reason + '\n用法: ' + syntax);
+      process.exitCode = 1;
+      return;
+    }
   }
   if (changeActions.has(action) && (name || ['init','backup-compact','backup-gc','migrate'].includes(action) || values.json || values.apply)) return runDirect(command,args);
   if (values.source !== undefined || values['baseline-ref'] !== undefined || values.expect !== undefined) throw Error('参数仅用于相应的写入命令');
@@ -2983,9 +2893,6 @@ export async function main(args: string[] = process.argv.slice(2)) {
     return;
   }
   const root = values.root ? path.resolve(values.root) : await configuredRoot();
-  if (!action) return openMenu(root);
-  if (action === 'add-source' && !name) return openMenu(root,'add');
-  if ((action === 'diff' || action === 'update' || action === 'remove') && !name) return openMenu(root,action);
   if (action === 'envs' && positionals.length === 1) {
     const info=await environmentInventory(root);
     if(values.json)emit(info);else {output('当前环境: '+info.active.name);for(const item of info.environments)output(item.identity.name+': '+item.agents.join(', '));if(info.unassigned.length)output('待归属: '+info.unassigned.join(', '));if(info.abandoned.length)output('已停止: '+info.abandoned.map(item=>item.environment+'/'+item.agent).join(', '));}

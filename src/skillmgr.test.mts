@@ -5,12 +5,11 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Ask, SkillEntry } from './types.mjs';
 import { test, type TestContext } from 'node:test';
-import type { InteractiveDeps } from './skillmgr.mjs';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { snapshot, register, update, readManifest, verifyCli, withLock, targetPath, nativeOwner, init, configuredRoot, configFile, isEntrypoint, interactive, list } from './skillmgr.mjs';
+import { snapshot, register, update, readManifest, verifyCli, withLock, targetPath, nativeOwner, init, configuredRoot, configFile, isEntrypoint, list } from './skillmgr.mjs';
 
 async function fixture(t: TestContext) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'skillmgr-test-'));
@@ -59,40 +58,72 @@ test('edited declared-local copies can be shared and one reference can be remove
   assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/another local edit/);
 });
 
-test('terminal conflict choice declares local with one selection and no extra confirmation',async t=>{
+test('terminal conflict shows explicit commands without prompting or mutation',async t=>{
   const {root,source,fetch,dest}=await fixture(t);
   await register(root,'codex','demo',source,{mode:'copy'},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'local edit\n');
-  const prompts:string[]=[],lines:string[]=[];
-  await applyInteractive(['update','demo','--agent','codex','--root',root],async prompt=>{prompts.push(prompt);return '2';},line=>lines.push(line));
-  assert.equal(prompts.length,1);assert.ok(lines.some(line=>line.includes('声明本地')));
-  const entry=(await readManifest(root)).entries.codex.demo;assert.equal(entry.source,null);
-  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/local edit/);
+  const before=await readManifest(root),content=await snapshot(dest('codex')),lines:string[]=[];
+  await assert.rejects(applyInteractive(['update','demo','--agent','codex','--root',root],async()=>{throw Error('unexpected prompt');},line=>lines.push(line)),/本地/);
+  assert.ok(lines.some(line=>line.includes('sm local demo --agent codex')));
+  assert.ok(lines.some(line=>line.includes('--replace-local')));
+  assert.ok(lines.every(line=>!/^[0-9]+\. /.test(line)));
+  assert.deepEqual(await readManifest(root),before);assert.deepEqual(await snapshot(dest('codex')),content);
 });
 
-test('terminal conflict choice can cancel without changing the manifest or files',async t=>{
+test('suggested conflict command preserves paths with spaces and quotes in the user shell',async t=>{
+  const {base,root,source,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo',source,{mode:'copy'},fetch);
+  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'local edit\n');
+  const alias=path.join(base,"root space's alias");
+  await fs.symlink(root,alias,process.platform === 'win32' ? 'junction' : 'dir');
+  const lines:string[]=[];
+  await assert.rejects(applyInteractive(['update','demo','--agent','codex','--root',alias],async()=>{throw Error('unexpected prompt');},line=>lines.push(line)),/本地/);
+  const line=lines.find(item=>item.includes('sm local demo')); assert.ok(line);
+  const command=line.slice(line.indexOf('sm local'));
+  const exec=promisify(execFile);
+  const args=process.platform === 'win32'
+    ? JSON.parse((await exec('powershell.exe',['-NoProfile','-Command','function sm { $args | ConvertTo-Json -Compress }; '+command])).stdout) as string[]
+    : (await exec('sh',['-c','sm() { printf \'%s\\n\' "$@"; }; '+command])).stdout.trimEnd().split('\n');
+  assert.deepEqual(args,['local','demo','--agent','codex','--root',alias]);
+});
+
+test('explicit local declaration requires confirmation after a blocked conflict',async t=>{
   const {root,source,fetch,dest}=await fixture(t);
   await register(root,'codex','demo',source,{mode:'copy'},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'local edit\n');
   const before=await readManifest(root),content=await snapshot(dest('codex'));
-  await applyInteractive(['update','demo','--agent','codex','--root',root],async()=> '0',()=>{});
+  const args=['local','demo','--agent','codex','--root',root];
+  await assert.rejects(applyInteractive(args,async()=>'no',()=>{}),/已取消/);
   assert.deepEqual(await readManifest(root),before);assert.deepEqual(await snapshot(dest('codex')),content);
+  await applyInteractive(args,async()=>'yes',()=>{});
+  assert.equal((await readManifest(root)).entries.codex.demo.source,null);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/local edit/);
 });
 
-test('terminal conflict choice syncs remote only after showing both actions',async t=>{
+test('explicit replacement confirms and backs up local changes',async t=>{
   const {root,source,fetch,dest}=await fixture(t);
   await register(root,'codex','demo',source,{mode:'copy'},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   await fs.appendFile(path.join(dest('codex'),'SKILL.md'),'local edit\n');
   await fs.appendFile(path.join(source,'SKILL.md'),'remote change\n');
-  const lines:string[]=[],prompts:string[]=[];
-  await applyInteractive(['update','demo','--agent','codex','--root',root],async prompt=>{
-    prompts.push(prompt);assert.ok(lines.some(line=>line.includes('声明本地')));assert.ok(lines.some(line=>line.includes('备份本地内容并同步远程')));return '1';
-  },line=>lines.push(line));
-  assert.equal(prompts.length,1);assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/remote change/);
+  const args=['update','demo','--agent','codex','--root',root,'--replace-local'];
+  await assert.rejects(applyInteractive(args,async()=>'no',()=>{}),/已取消/);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/local edit/);
+  await applyInteractive(args,async()=>'yes',()=>{});
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/remote change/);
   assert.ok((await fs.readdir(path.join(root,'skill-manager','backups'))).length>0);
+});
+
+test('unknown source reports an explicit bind command without asking for source',async t=>{
+  const {root,source,dest}=await fixture(t);
+  await fs.cp(source,dest('codex'),{recursive:true});
+  const before=await readManifest(root),content=await snapshot(dest('codex')),lines:string[]=[];
+  await assert.rejects(applyInteractive(['install','demo','--agent','codex','--root',root],async()=>{throw Error('unexpected prompt');},line=>lines.push(line)),/来源/);
+  assert.ok(lines.some(line=>line.includes('sm bind demo --agent codex') && line.includes('--source')));
+  assert.deepEqual(await readManifest(root),before);assert.deepEqual(await snapshot(dest('codex')),content);
 });
 
 test('declaring a remote skill local backs up the original remote manifest',async t=>{
@@ -248,20 +279,6 @@ test('entrypoint comparison follows filesystem links and works when installed', 
   assert.equal(await isEntrypoint('nonexistent-skillmgr.mjs'), false);
 });
 
-test('interactive menu selects target and requires update confirmation', async () => {
-  const answers=['5','1','no','0']; let target: unknown; const messages: string[]=[];
-  const deps: InteractiveDeps={readManifest:async()=>({version:1,entries:{codex:{demo:{source:'fake',ref:null,cli:null,baseline:null}}}}), update:async(_root,agent,name,opts={})=>{assert.ok(opts.confirm);target={agent,name,apply:opts.apply,confirmed:await opts.confirm()}}, list:async()=>{},register:async()=>{},configureTarget:async()=>{},showTargets:async()=>{}};
-  await interactive('root', async()=>{const answer=answers.shift(); if(answer===undefined) throw Error('缺少测试输入'); return answer;}, null, deps, x=>messages.push(x));
-  assert.deepEqual(target,{agent:'codex',name:'demo',apply:true,confirmed:false});
-  assert.ok(messages.some(x=>x.includes('Skill 管理')));
-});
-
-test('interactive add collects short selections and optional CLI version', async () => {
-  const answers=['2','demo','owner/repo','c','demo-cli','1.2.3','v1.2.3']; let received: unknown;
-  const deps: InteractiveDeps={list:async()=>{},readManifest:async()=>({version:1,entries:{}}),update:async()=>{},register:async(...args)=>{received=args},configureTarget:async()=>{},showTargets:async()=>{}};
-  await interactive('root', async()=>{const answer=answers.shift(); if(answer===undefined) throw Error('缺少测试输入'); return answer;}, 'add', deps, ()=>{});
-  assert.deepEqual(received,['root','claude','demo','owner/repo',{cli:'demo-cli',cliVersion:'1.2.3',ref:'v1.2.3',mode:'copy'}]);
-});
 test('default shared mode links agents and updates the common content', async t => {
   const {root,source,fetch,dest}=await fixture(t);
   await register(root,'codex','demo','fake',{},fetch);
@@ -305,13 +322,6 @@ test('same physical target rejects independent copies or a different source', as
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   await update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true});
   assert.equal((await fs.lstat(path.join(dir,'demo'))).isSymbolicLink(),true);
-});
-test('interactive target configuration supports Vercel project paths', async () => {
-  const answers=['6','1','3',path.resolve('project'),'0']; let selected: unknown; const messages: string[]=[];
-  const deps: InteractiveDeps={readManifest:async()=>({version:1,entries:{}}), showTargets:async()=>{}, list:async()=>{}, register:async()=>{}, update:async()=>{}, configureTarget:async(...args)=>{selected=args}};
-  await interactive('root',async()=>{const answer=answers.shift(); if(answer===undefined) throw Error('缺少测试输入'); return answer;},null,deps,line=>messages.push(line));
-  assert.deepEqual(selected,['root','codex',{scope:'project',project:path.resolve('project')}]);
-  assert.ok(messages.some(line=>line.includes('管理安装目录')));
 });
 test('shared conversion restores original directory if saving fails', async t => {
   const {root,source,fetch,dest}=await fixture(t);
@@ -1423,5 +1433,43 @@ test('help entry points are command-specific, read-only and reject unknown comma
     });
   }
   for (const args of [['h'],['help','install']]) await assert.rejects(run(args));
+  assert.deepEqual(await fs.readdir(base),[]);
+});
+
+test('bare CLI presents grouped command help and missing arguments fail without state', {timeout:30000}, async t => {
+  const exec = promisify(execFile);
+  const bin = fileURLToPath(new URL('./skillmgr.mjs',import.meta.url));
+  const base = await fs.mkdtemp(path.join(os.tmpdir(),'sm-commands-'));
+  t.after(() => fs.rm(base,{recursive:true,force:true}));
+  const env = {...process.env,SKILLMGR_ROOT:path.join(base,'missing-root'),SKILLMGR_CONFIG_HOME:path.join(base,'missing-config')};
+  const run = (args: string[]) => exec(process.execPath,[bin,...args],{cwd:base,env});
+  const summary = (await run([])).stdout;
+  assert.match(summary,/用法[:：]/);
+  assert.match(summary,/查看和查找/);
+  assert.match(summary,/管理 skills/i);
+  assert.match(summary,/\blist\b/);
+  assert.match(summary,/\binstall\b/);
+  assert.doesNotMatch(summary,/请选择|Skill 管理|\b0\. 退出/);
+  for (const args of [['add'],['add','demo'],['add','demo','owner/repo'],['diff'],['diff','demo'],['up'],['up','demo'],['rm'],['rm','demo'],['add-source'],['update'],['remove']]) {
+    await assert.rejects(run(args),error => {
+      assert.ok(error instanceof Error && 'code' in error && error.code !== 0);
+      assert.ok('stderr' in error && typeof error.stderr === 'string');
+      assert.match(error.stderr,/缺少/);
+      assert.match(error.stderr,/用法[:：]/);
+      assert.doesNotMatch(error.stderr,/请选择/);
+      return true;
+    });
+  }
+  for (const [args,action] of [[['add','--json'],'add-source'],[['diff','--json'],'diff'],[['up','demo','--json'],'update'],[['rm','demo','--json'],'remove']] as const) {
+    await assert.rejects(run([...args]),error => {
+      assert.ok(error instanceof Error && 'stdout' in error && typeof error.stdout === 'string');
+      const result = JSON.parse(error.stdout);
+      assert.equal(result.status,'blocked');
+      assert.equal(result.action,action);
+      assert.match(result.reason,/缺少/);
+      assert.ok(result.usage.includes('sm '+action));
+      return true;
+    });
+  }
   assert.deepEqual(await fs.readdir(base),[]);
 });

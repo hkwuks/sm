@@ -55,7 +55,7 @@ On Windows, use a path such as `D:\MySkills` for `--root`. If PowerShell blocks 
                           preview → confirm → apply
 ```
 
-Choose targets from the menu or configure them directly. The manifest and shared store live in `skill-manager/` under the state root. Shared content uses readable directories such as `store/sm`; another source or version with the same name gets a unique suffix such as `store/sm-2`. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap. Shared update reports cover registered references and may not include external links.
+Configure targets with commands. The manifest and shared store live in `skill-manager/` under the state root. Shared content uses readable directories such as `store/sm`; another source or version with the same name gets a unique suffix such as `store/sm-2`. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap. Shared update reports cover registered references and may not include external links.
 
 ```sh
 sm target codex --apply  # user default: ~/.codex/skills
@@ -91,7 +91,7 @@ The table covers every command. `NAME` is a skill name, `SOURCE` is a source, an
 
 | Command | Purpose |
 | --- | --- |
-| `sm` | Open the interactive menu |
+| `sm` | Show common commands grouped by purpose |
 | `sm help` / `sm -h` / `sm --help` | Show the full command reference |
 | `sm --version` (`-v`) | Show the version |
 | `sm init --root PATH` | Configure the state root |
@@ -99,13 +99,12 @@ The table covers every command. `NAME` is a skill name, `SOURCE` is a source, an
 | `sm find QUERY` | Search skills.sh |
 | `sm targets` / `sm target AGENT [--path PATH \| --scope user\|global \| --scope project --project PATH] [--preserve-local]` | Inspect targets / configure or migrate a target |
 | `sm list` (`ls`) | List skills and management status |
-| `sm add` | Interactively register a source |
 | `sm add-source NAME SOURCE --agent AGENT [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION]` (`add`) | Register a source without installing |
 | `sm install NAME --agent AGENTS [--source SOURCE] [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION] [--takeover]` | Install a registered skill, or register and install from a source |
 | `sm check [NAME] [--agent AGENT]` (`c`) | Check registered skills for updates |
-| `sm diff [NAME --agent AGENT]` | Interactively select a skill or preview its update |
-| `sm update [NAME --agent AGENTS] [--replace-local] [--with-cli [--cli-version VERSION]]` (`up`) | Interactively update, or preview an explicit batch update |
-| `sm remove [NAME --agent AGENTS]` (`rm`) | Interactively remove, or preview removal from selected agents |
+| `sm diff NAME --agent AGENT` | Preview a skill update |
+| `sm update NAME --agent AGENTS [--replace-local] [--with-cli [--cli-version VERSION]]` (`up`) | Preview an explicit batch update |
+| `sm remove NAME --agent AGENTS` (`rm`) | Preview removal from selected agents |
 | `sm purge SHARED_DIRECTORY` | Preview cleanup of orphaned shared files |
 | `sm adopt NAME --source SOURCE --agent AGENTS [--ref REF] [--baseline-ref COMMIT] [--cli CLI --cli-version VERSION] [--takeover] [--preserve-local]` | Verify and register an existing installation |
 | `sm share NAME --agent AGENTS` | Convert compatible installations to shared links |
@@ -119,9 +118,16 @@ The table covers every command. `NAME` is a skill name, `SOURCE` is a source, an
 | `sm sync-cli BIN --source SOURCE --package PACKAGE --agent AGENTS --cli-version VERSION --ref REF [--replace-local]` | Synchronize a CLI and its registered shared skills |
 | `sm sync lark` | Reconcile the local status of managed Lark skills |
 
-Common options: `--json` emits structured output; `--root PATH` temporarily selects the state root; `--env NAME` selects an environment (also via `SKM_ENV`); `--apply --expect PLAN_ID --json` applies the exact preview after host approval. `--ref` selects a Git tracking ref and `--mode` selects shared links or independent copies. Command-specific options apply only where shown above; bare `add`, `diff`, `update`, and `remove` require an interactive terminal.
+Common options: `--json` emits structured output; `--root PATH` temporarily selects the state root; `--env NAME` selects an environment (also via `SKM_ENV`); `--apply --expect PLAN_ID --json` applies the exact preview after host approval. `--ref` selects a Git tracking ref and `--mode` selects shared links or independent copies. Command-specific options apply only where shown above; `add`, `diff`, `update`, and `remove` report missing required arguments and show usage.
 
-Use `sm install -h` or `sm install --help` for that command’s purpose, arguments, and an example; the same help options work with other commands and aliases. Unknown commands report an error. Running `sm` alone still opens the interactive menu.
+Use `sm install -h` or `sm install --help` for that command’s purpose, arguments, and an example; the same help options work with other commands and aliases. Unknown commands report an error. Running `sm` alone shows common commands grouped by purpose.
+
+For example, after registering the `sm` skill, check for updates and review and confirm an update when needed:
+
+```sh
+sm check sm --agent codex
+sm update sm --agent codex --apply
+```
 
 For scripting or explicit selection:
 
@@ -144,7 +150,7 @@ sm bind NAME --source OWNER/REPO --agent 'codex,claude' --json
 
 These commands preview changes. Apply the chosen preview using the approval flow below, or use `--apply` in a terminal to review and confirm. Declaring a shared skill local applies to all registered references to that shared content, including other environments. A local skill has no active remote source; a previous source remains as `historicalSource`, and `sm check` skips remote checks for it. Binding verifies the source first. If its content differs, choose whether to keep the local files or preview binding with `--replace-local`; replacement backs up the files. Network or authentication errors do not establish that a skill is local.
 
-For agents, a blocked JSON preview may include `code: "LOCAL_CHANGES"` with `sync` and `local` choices, or `code: "SOURCE_REQUIRED"` with `local` and `bind` choices. Ask the user, collect any `requiredInputs`, then preview the selected `args` before requesting approval. Terminal users receive equivalent choices with `--apply`.
+For agents, a blocked JSON preview may include `code: "LOCAL_CHANGES"` with `sync` and `local` choices, or `code: "SOURCE_REQUIRED"` with `local` and `bind` choices. Ask the user, collect any `requiredInputs`, then preview the selected `args` before requesting approval. Terminal output lists follow-up commands; preview the chosen command, then add `--apply` and confirm.
 
 To move managed files with unknown baselines or local edits without changing their contents, preview `sm target AGENT --path PATH --preserve-local --json`. Apply the same command after approval. sm retains the original baseline and backs up the moved contents.
 

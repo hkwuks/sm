@@ -23,7 +23,7 @@ The installed CLI can differ from this skill: use `sm help`, `sm -h`, or `sm --h
 | Manage multiple environments or backups | Read [environments-backups.md](references/environments-backups.md) for `envs`, `migrate`, `env-import`, `abandon`, and backup commands |
 | Manage CLI-dependent skills or Lark status | Read [cli-integrations.md](references/cli-integrations.md) for takeover, verified version mappings, `sync-cli`, and `sync lark` |
 
-Bare `sm`, `sm add`, `sm diff`, `sm up`, and `sm rm` open interactive workflows in a terminal. For automated work use explicit arguments and JSON. `ls` aliases `list`, `c` aliases `check`, and `up` and `rm` alias `update` and `remove`.
+Bare `sm` shows common commands grouped by purpose. Use explicit arguments; missing required arguments report usage and an error. For automated work use JSON. `ls` aliases `list`, `c` aliases `check`, and `up` and `rm` alias `update` and `remove`.
 
 ## Inspect and apply
 

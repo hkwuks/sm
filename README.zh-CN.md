@@ -55,7 +55,7 @@ sm
                            预览 → 确认 → 应用
 ```
 
-通过菜单或命令配置目标。清单和共享内容位于状态根目录下的 `skill-manager/`。共享内容使用 `store/sm` 这样的可读目录；同名但来源或版本不同的 skill 会使用 `store/sm-2` 这样的后缀。不同 Agent 可以使用不同目录；共享链接或独立副本按登记的 skill 选择。如果多个 Agent 指向相同物理目录，sm 会提示重合。共享更新显示的是已登记引用，可能不包含外部链接。
+使用命令配置目标。清单和共享内容位于状态根目录下的 `skill-manager/`。共享内容使用 `store/sm` 这样的可读目录；同名但来源或版本不同的 skill 会使用 `store/sm-2` 这样的后缀。不同 Agent 可以使用不同目录；共享链接或独立副本按登记的 skill 选择。如果多个 Agent 指向相同物理目录，sm 会提示重合。共享更新显示的是已登记引用，可能不包含外部链接。
 
 ```powershell
 sm target codex --apply  # 用户级默认目录：~/.codex/skills
@@ -91,7 +91,7 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 
 | 命令 | 用途 |
 | --- | --- |
-| `sm` | 打开交互菜单 |
+| `sm` | 显示按用途分组的常用命令 |
 | `sm help` / `sm -h` / `sm --help` | 查看完整命令帮助 |
 | `sm --version` (`-v`) | 查看版本 |
 | `sm init --root PATH` | 配置状态根目录 |
@@ -99,13 +99,12 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 | `sm find QUERY` | 搜索 skills.sh |
 | `sm targets` / `sm target AGENT [--path PATH \| --scope user\|global \| --scope project --project PATH] [--preserve-local]` | 查看目标目录 / 配置或迁移目标目录 |
 | `sm list` (`ls`) | 列出 skill 及管理状态 |
-| `sm add` | 交互式登记来源 |
 | `sm add-source NAME SOURCE --agent AGENT [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION]` (`add`) | 登记来源，不安装 |
 | `sm install NAME --agent AGENTS [--source SOURCE] [--mode shared\|copy] [--ref REF] [--cli CLI --cli-version VERSION] [--takeover]` | 安装已登记的 skill，或登记来源并安装 |
 | `sm check [NAME] [--agent AGENT]` (`c`) | 检查已登记 skill 的更新 |
-| `sm diff [NAME --agent AGENT]` | 交互选择 skill 或预览指定 skill 的更新 |
-| `sm update [NAME --agent AGENTS] [--replace-local] [--with-cli [--cli-version VERSION]]` (`up`) | 交互式更新，或预览指定的批量更新 |
-| `sm remove [NAME --agent AGENTS]` (`rm`) | 交互式删除，或预览从指定 Agent 删除 |
+| `sm diff NAME --agent AGENT` | 预览指定 skill 的更新 |
+| `sm update NAME --agent AGENTS [--replace-local] [--with-cli [--cli-version VERSION]]` (`up`) | 预览指定的批量更新 |
+| `sm remove NAME --agent AGENTS` (`rm`) | 预览从指定 Agent 删除 |
 | `sm purge SHARED_DIRECTORY` | 预览清理无引用的共享文件 |
 | `sm adopt NAME --source SOURCE --agent AGENTS [--ref REF] [--baseline-ref COMMIT] [--cli CLI --cli-version VERSION] [--takeover] [--preserve-local]` | 核实并登记已有安装 |
 | `sm share NAME --agent AGENTS` | 将兼容的已有安装转换为共享链接 |
@@ -119,9 +118,16 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 | `sm sync-cli BIN --source SOURCE --package PACKAGE --agent AGENTS --cli-version VERSION --ref REF [--replace-local]` | 联动同步 CLI 与其已登记的共享 skill |
 | `sm sync lark` | 校对并修复已管理 Lark skill 的本地状态 |
 
-常用选项：`--json` 输出结构化结果；`--root PATH` 临时指定状态根目录；`--env NAME` 选择环境（也可用 `SKM_ENV`）；`--apply --expect PLAN_ID --json` 用于宿主批准后的精确预览执行。`--ref` 指定 Git 跟踪引用，`--mode` 选择共享链接或独立副本。具体参数仅适用于上表所示命令；无参数的 `add`、`diff`、`update`、`remove` 需要交互式终端。
+常用选项：`--json` 输出结构化结果；`--root PATH` 临时指定状态根目录；`--env NAME` 选择环境（也可用 `SKM_ENV`）；`--apply --expect PLAN_ID --json` 用于宿主批准后的精确预览执行。`--ref` 指定 Git 跟踪引用，`--mode` 选择共享链接或独立副本。具体参数仅适用于上表所示命令；`add`、`diff`、`update`、`remove` 缺少必要参数时会显示用法并返回错误。
 
-使用 `sm install -h` 或 `sm install --help` 查看该命令的用途、参数和示例；其他命令及别名也支持相同的帮助选项。未知命令会报错。直接运行 `sm` 仍会打开交互菜单。
+使用 `sm install -h` 或 `sm install --help` 查看该命令的用途、参数和示例；其他命令及别名也支持相同的帮助选项。未知命令会报错。直接运行 `sm` 会显示按用途分组的常用命令。
+
+例如，已经登记 `sm` skill 后，先检查，再按需预览并确认更新：
+
+```powershell
+sm check sm --agent codex
+sm update sm --agent codex --apply
+```
 
 脚本或明确指定参数时：
 
@@ -142,7 +148,7 @@ sm bind NAME --source OWNER/REPO --agent 'codex,claude' --json
 
 以上命令只预览。按照下文审批流程应用所选预览，或在终端使用 `--apply` 查看并确认。声明共享 skill 为本地时，使用同一份共享内容的所有已登记引用（包括其他环境）一起变为本地。声明后不再有当前远程来源，原来源保存在 `historicalSource`；`sm check` 会跳过本地 skill 的远程检查。绑定时先核实来源，内容不同时可保留本地，或选择使用 `--replace-local` 预览替换；替换前会备份。网络错误或认证失败不代表 skill 是本地来源。
 
-对 Agent，受阻的 JSON 预览可能返回 `code: "LOCAL_CHANGES"` 及 `sync`、`local` 选项，或者 `code: "SOURCE_REQUIRED"` 及 `local`、`bind` 选项。询问用户，收集必要的 `requiredInputs`，然后预览选中项的 `args` 并申请执行。终端使用 `--apply` 时会显示对应选项。
+对 Agent，受阻的 JSON 预览可能返回 `code: "LOCAL_CHANGES"` 及 `sync`、`local` 选项，或者 `code: "SOURCE_REQUIRED"` 及 `local`、`bind` 选项。询问用户，收集必要的 `requiredInputs`，然后预览选中项的 `args` 并申请执行。终端会显示可选的后续命令；先运行选定命令预览，再加 `--apply` 并确认。
 
 只有现有内容的完整文件树与来源一致时，登记才会记录基线。共享更新会影响指向该共享内容的所有链接；受影响列表只包括 sm 已登记的引用。sm 不会修改或同步 Vercel 锁文件。删除仅针对所选的已登记 Agent。其他已配置 Agent 使用同一物理目标时保留该路径。最后一个引用移除后，共享内容仍可单独预览和清理。内容已修改或无法验证时停止整批。
 
