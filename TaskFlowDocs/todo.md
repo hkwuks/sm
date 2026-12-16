@@ -115,7 +115,8 @@
 ## 保留 sm 交互菜单并增加 help 命令和短帮助参数，支持命令自
 
 - ID: TF-20261216-957085
-- Status: done
+- Status: promoted
 - Goal: 保留 sm 交互菜单并增加 help 命令和短帮助参数，支持命令自身帮助
-- Task: `TaskFlowDocs/achieved/2026-12-16-cli-help-entry/`
-- Next action: None — completed and archived.
+- Task: `TaskFlowDocs/2026-12-16-cli-help-entry/`
+- Next action: Re-approve the new Task version before core changes.
+- Updated: 2026-12-16

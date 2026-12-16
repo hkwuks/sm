@@ -95,6 +95,7 @@ No spec required — 调整单个 CLI 的帮助路由及内容，同步文档和
 - 修改归属：CLI 仅变更帮助解析及展示；测试根据新契约更新了原有“命令帮助等于总帮助”的断言，未修改管理操作或夹具。
 
 ## Change Log
+- 2026-12-16 reopen — retrieved achieved task `2026-12-16-cli-help-entry` for new work; re-approval required before core changes
 
 - 2026-12-16 v1 — 按用户确认整理帮助入口及命令帮助设计。
 - 2026-12-16 v1 — 实现帮助路由、命令参数说明并完成专项及完整测试；包验证完成。
