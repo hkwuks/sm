@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.12 — 2026-12-16
+
+- Show grouped common commands and exit when running `sm` without arguments, instead of opening a numbered menu.
+- Remove numbered menus; incomplete commands report missing arguments and usage, and conflicts show explicit follow-up commands.
+- Preserve previews, terminal confirmation, backups, JSON choices, and command-specific help. Update the English and Chinese READMEs and repository skill.
+
+Behavior change: interactive command menus are removed; use the documented commands and arguments. The repository skill is installed separately and is not included in the npm package. Real WSL host validation remains outstanding.
+
 ## 0.0.11 — 2026-12-16
 
 - Add `sm help` and `-h` as global help entry points while preserving the default interactive menu.
