@@ -185,7 +185,7 @@ Run the same command with `--apply` in your own terminal to confirm the entire b
 
 ## Update multiple skills with one CLI
 
-For explicitly adopted CLI-owned shared skills, `sync-cli` previews and updates every registered skill bound to the named CLI together. Supply the verified package, exact CLI version and upstream Git ref; select every affected Agent. Add `--replace-local` only when the user has chosen to replace preserved local differences. sm backs up all affected shared content and attempts to restore both files and CLI if an update fails.
+For registered shared skills tied to the same CLI, `sync-cli` previews and updates them together. CLI-owned skills still require explicit takeover. If the CLI is already at the target version, it is not reinstalled. Supply the verified package, exact CLI version and upstream Git ref; select the intended Agents when only syncing skills, or every affected Agent when upgrading the CLI. Add `--replace-local` only when the user has chosen to replace preserved local differences. sm backs up all affected shared content and attempts to restore both files and CLI if an update fails.
 
 ```sh
 sm sync-cli lark-cli --source larksuite/cli --package @larksuite/cli --agent 'codex,claude' --cli-version 1.0.101 --ref v1.0.101 --replace-local --json
@@ -232,6 +232,8 @@ sm sync lark --apply
 Use the first command to preview a status-only repair. A host-approved agent can repeat it with `--apply --expect PLAN_ID --json`; a terminal user can review and confirm with `--apply`. sm keeps the exact previous status in its deduplicated backup. The active environment's Lark configuration is used, including `LARKSUITE_CLI_CONFIG_DIR`. Avoid running `lark-cli update` as a status repair: it can change or add skills. Preview resolves the installed native binary without running a package wrapper; if the entry or binary cannot be verified, it stops rather than downloading or repairing the CLI.
 
 ### Upgrade a CLI and its skill together
+
+If the CLI was updated separately, `sm update` selects the verified mapping for the installed CLI and updates the skill and its binding without reinstalling the CLI. Only the selected Agents are updated; other Agents keep their existing shared version. If no matching mapping is available, verify and register one first. A verified mapping for the same CLI version can be revised with `sm map-cli` after reviewing its preview.
 
 `sm update NAME --agent 'codex,claude' --json` includes `cliUpgrade` when sm verifies a matching global CLI and a newer mapped release. Add `--with-cli` to include it in the approval. Use `--cli-version VERSION` with `--with-cli` to select a particular mapped version.
 
