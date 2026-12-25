@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.13 — 2026-12-25
+
+- Synchronize skills with a separately upgraded CLI using a verified target mapping, without reinstalling the CLI.
+- Keep shared skill versions in separate directories; update only selected agents and reuse matching shared content.
+- Improve update previews, CLI group synchronization, mapping revisions and regression coverage.
+
+The repository skill is installed separately and is not included in the npm package. Real WSL host validation remains outstanding.
+
+
 ## 0.0.12 — 2026-12-16
 
 - Show grouped common commands and exit when running `sm` without arguments, instead of opening a numbered menu.
