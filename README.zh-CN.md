@@ -185,7 +185,7 @@ sm share NAME --agent 'codex,claude' --json
 
 ## 同步使用同一 CLI 的多个 skill
 
-对于已明确接管并共享的 CLI skill，`sync-cli` 一次预览并同步该 CLI 的所有已登记 skill。请指定已核实的包名、确切版本和上游 Git ref，并选择所有受影响的 Agent。只有用户决定用上游内容替换保留的本地差异时才加 `--replace-local`。sm 会备份所有共享内容；失败时尝试恢复文件和 CLI。
+对于绑定同一 CLI 的已登记共享 skill，`sync-cli` 一次预览并同步它们；由 CLI 管理的 skill 仍需明确接管。CLI 已是目标版本时不会重新安装。请指定已核实的包名、确切版本和上游 Git ref，只同步 skill 时选择需要更新的 Agent；升级 CLI 时选择所有受影响的 Agent。只有用户决定用上游内容替换保留的本地差异时才加 `--replace-local`。sm 会备份所有共享内容；失败时尝试恢复文件和 CLI。
 
 ```powershell
 sm sync-cli lark-cli --source larksuite/cli --package '@larksuite/cli' --agent 'codex,claude' --cli-version 1.0.101 --ref v1.0.101 --replace-local --json
@@ -232,6 +232,8 @@ sm sync lark --apply
 第一条命令只预览状态修复。Agent 获宿主批准后，可用相同命令加 `--apply --expect PLAN_ID --json`；终端用户使用 `--apply` 查看并确认。sm 会将原始状态文件放入去重备份，并遵循当前环境的 `LARKSUITE_CLI_CONFIG_DIR`。不要为了修复状态运行 `lark-cli update`：它可能改写或新增 skill。 预览会核实并直接读取已安装的原生二进制，不运行可能修改文件的包包装脚本；无法核实入口或二进制缺失时会停止，不会自行下载或修复 CLI。
 
 ### 联动升级 CLI 与 skill
+
+如果 CLI 已自行更新，`sm update` 会根据已核实的当前 CLI 版本映射更新 skill 和绑定，不会重新安装 CLI。只更新选中的 Agent，未选中的 Agent 保留原来的共享版本；没有匹配映射时，先核实并登记映射。同一 CLI 版本对应的 skill 映射可以通过 `sm map-cli` 预览并修订。
 
 `sm update NAME --agent 'codex,claude' --json` 在核实全局 CLI 和更高版本的映射后，返回 `cliUpgrade` 提示。加 `--with-cli` 才将 CLI 升级纳入审批。要选择具体的映射版本，可再指定 `--cli-version VERSION`。
 

@@ -119,3 +119,11 @@
 - Goal: 将 sm 默认入口改为命令式帮助并移除数字菜单，保留命令帮助与写入确认
 - Task: `TaskFlowDocs/achieved/2026-12-16-cli-help-entry/`
 - Next action: None — completed and archived.
+
+## 修复 CLI 已更新时 skill 同步与目标版本核验逻辑
+
+- ID: TF-20261225-1f1361
+- Status: done
+- Goal: 修复 CLI 已更新时 skill 同步与目标版本核验逻辑
+- Task: `TaskFlowDocs/achieved/2026-12-25-cli-skill-sync/`
+- Next action: None — completed and archived.

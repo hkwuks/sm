@@ -21,6 +21,7 @@ export interface SkillEntry {
   mode?: 'shared' | 'copy';
   sharedKey?: string;
   sharedDir?: string;
+  sharedVariant?: string;
   commit?: string | null;
   cliTakeover?: boolean;
   upstreamBaseline?: Snapshot;

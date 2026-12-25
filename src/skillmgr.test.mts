@@ -866,6 +866,149 @@ test('batch sharing rolls back all copied targets and reuses the verified shared
   assert.equal((await share(root,'demo',names,{log:()=>{}})).backup,undefined);
 });
 
+test('skill update follows a CLI already upgraded outside sm without reinstalling it', async t => {
+  const {root,source,dest,base}=await fixture(t);
+  const newer=path.join(base,'new-skill'), oldCommit='1'.repeat(40), newCommit='2'.repeat(40);
+  await fs.cp(source,newer,{recursive:true});
+  await fs.appendFile(path.join(newer,'SKILL.md'),'version two');
+  const fetch: import('./types.mjs').FetchSkill=async entry=>entry.ref==='v2' ? {dir:newer,commit:newCommit} : {dir:source,commit:oldCommit};
+  let version='1.0.0', writes=0;
+  const cliOps: import('./cli-packages.mjs').CliPackageOps={
+    locate:async(packageName,bin)=>({manager:'pnpm',command:'pnpm',packageName,bin,version,binPath:'/prefix/demo',binDirectory:'/prefix',packageDirectory:'/prefix/pkg',registry:'https://registry.npmjs.org/'}),
+    release:async(_installation,v)=>({version:v,integrity:'sha512-test',binPath:'cli.mjs'}),
+    version:async()=>version, install:async()=>{writes++;},
+  };
+  const opts={fetch,cliOps,getVersion:async()=>version,log:()=>{}};
+  await register(root,'codex','demo','owner/repo',{mode:'copy',ref:'v1',cli:'demo-cli',cliVersion:version,getVersion:opts.getVersion},fetch);
+  await update(root,'codex','demo',{...opts,apply:true,confirm:async()=>true});
+  version='2.0.0';
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,apply:true}),/没有已核实的 skill 映射/);
+  assert.doesNotMatch(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version two/);
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'demo-cli',bin:'demo-cli',version:'2.0.0',ref:'v2'},{...opts,apply:true});
+  await manageBatch(root,'update','demo',['codex'],{...opts,apply:false});
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,apply:true,save:async()=>{throw Error('injected save failure');}}),/injected save failure/);
+  assert.doesNotMatch(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version two/);
+  assert.equal((await readManifest(root)).entries.codex.demo.cli?.version,'1.0.0');
+  assert.equal(writes,0);
+  await manageBatch(root,'update','demo',['codex'],{...opts,apply:true});
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version two/);
+  assert.equal((await readManifest(root)).entries.codex.demo.cli?.version,'2.0.0');
+  assert.equal(writes,0);
+  const revision=path.join(base,'revision'), revisionCommit='3'.repeat(40);
+  await fs.cp(newer,revision,{recursive:true});
+  await fs.appendFile(path.join(revision,'SKILL.md'),' corrected');
+  const fetchRevision: import('./types.mjs').FetchSkill=async entry=>entry.ref==='v2-fix' ? {dir:revision,commit:revisionCommit} : fetch(entry,'demo','');
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'demo-cli',bin:'demo-cli',version:'2.0.0',ref:'v2-fix'},{...opts,fetch:fetchRevision,apply:true});
+  await manageBatch(root,'update','demo',['codex'],{...opts,fetch:fetchRevision,apply:true});
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/corrected/);
+  assert.equal(writes,0);
+});
+
+test('externally upgraded CLI syncs all selected shared skill references safely', async t => {
+  const {root,source,dest,base}=await fixture(t), newer=path.join(base,'new-skill');
+  await fs.cp(source,newer,{recursive:true}); await fs.appendFile(path.join(newer,'SKILL.md'),'new skill');
+  const fetch:import('./types.mjs').FetchSkill=async entry=>entry.ref==='v2' ? {dir:newer,commit:'2'.repeat(40)} : {dir:source,commit:'1'.repeat(40)};
+  let version='1.0.0',writes=0;
+  const cliOps:import('./cli-packages.mjs').CliPackageOps={
+    locate:async(packageName,bin)=>({manager:'pnpm',command:'pnpm',packageName,bin,version,binPath:'/prefix/demo',binDirectory:'/prefix',packageDirectory:'/prefix/pkg',registry:'https://registry.npmjs.org/'}),
+    release:async(_i,v)=>{if(version==='3.0.0')throw Error('skill-only sync must not query CLI releases');return {version:v,integrity:'sha512-test',binPath:'cli.mjs'};},version:async()=>version,install:async()=>{writes++;},
+  };
+  const opts={fetch,cliOps,getVersion:async()=>version,log:()=>{}};
+  for(const agent of ['codex','claude']) {
+    await register(root,agent,'demo','owner/repo',{mode:'shared',ref:'v1',cli:'demo-cli',cliVersion:version,getVersion:opts.getVersion,log:()=>{}},fetch);
+    await update(root,agent,'demo',{...opts,apply:true,confirm:async()=>true});
+  }
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'demo-cli',bin:'demo-cli',version:'2.0.0',ref:'v2'},{...opts,apply:true});
+  version='2.0.0';
+  await manageBatch(root,'update','demo',['codex','claude'],{...opts,apply:true});
+  for(const agent of ['codex','claude']) {
+    assert.match(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/new skill/);
+    assert.equal((await readManifest(root)).entries[agent].demo.cli?.version,'2.0.0');
+  }
+  const group=path.join(base,'group'); await fs.mkdir(group); await fs.cp(newer,path.join(group,'demo'),{recursive:true});
+  await fs.appendFile(path.join(group,'demo','SKILL.md'),' third');
+  version='3.0.0';
+  await syncCliGroup(root,'demo-cli',['codex'],{source:'owner/repo',packageName:'demo-cli',version,ref:'v3',cliOps,loadGroup:async()=>({directory:group,commit:'3'.repeat(40)}),log:()=>{},apply:true});
+  assert.equal((await readManifest(root)).entries.claude.demo.cli?.version,'2.0.0');
+  await syncCliGroup(root,'demo-cli',['claude'],{source:'owner/repo',packageName:'demo-cli',version,ref:'v3',cliOps,loadGroup:async()=>({directory:group,commit:'3'.repeat(40)}),log:()=>{},apply:true});
+  for(const agent of ['codex','claude']) {
+    assert.match(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/third/);
+    assert.equal((await readManifest(root)).entries[agent].demo.cli?.version,'3.0.0');
+  }
+  assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
+  assert.equal(writes,0);
+});
+
+test('selecting one agent preserves peers for an ordinary shared update', async t => {
+  const {root,source,fetch,dest}=await fixture(t);
+  for (const agent of ['codex','claude']) {
+    await register(root,agent,'demo','fake',{mode:'shared',log:()=>{}},fetch);
+    await update(root,agent,'demo',{fetch,apply:true,confirm:async()=>true,log:()=>{}});
+  }
+  const original=await fs.realpath(dest('claude'));
+  const unchanged=await manageBatch(root,'update','demo',['codex'],{fetch,apply:true,details:false,log:()=>{}});
+  assert.equal(unchanged.changes.length,0);
+  assert.equal(await fs.realpath(dest('codex')),original);
+  await fs.appendFile(path.join(source,'SKILL.md'),'new content');
+  await manageBatch(root,'update','demo',['codex'],{fetch,apply:true,details:false,log:()=>{}});
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/new content/);
+  assert.doesNotMatch(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new content/);
+  assert.equal(await fs.realpath(dest('claude')),original);
+  assert.ok((await fs.lstat(dest('codex'))).isSymbolicLink());
+  await manageBatch(root,'install','demo',['dsh'],{fetch,apply:true,details:false,log:()=>{}});
+  assert.equal(await fs.realpath(dest('dsh')),await fs.realpath(dest('codex')));
+  await manageBatch(root,'update','demo',['claude'],{fetch,apply:true,details:false,log:()=>{}});
+  assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));
+});
+
+test('same CLI version and ref can share a revised skill without changing other agents', async t => {
+  const {root,source,base,dest}=await fixture(t),newer=path.join(base,'revised');
+  await fs.cp(source,newer,{recursive:true});await fs.appendFile(path.join(newer,'SKILL.md'),'revised skill');
+  let commit='1'.repeat(40);
+  const fetch:import('./types.mjs').FetchSkill=async entry=>({dir:entry.ref===null ? source : commit==='1'.repeat(40) ? source : newer,commit:entry.ref===null ? '1'.repeat(40) : commit});
+  const opts={fetch,getVersion:async()=> '1.0.0',log:()=>{}};
+  for(const agent of ['codex','claude']) {
+    await register(root,agent,'demo','owner/repo',{mode:'shared',ref:'v1',cli:'demo-cli',cliVersion:'1.0.0',getVersion:opts.getVersion,log:()=>{}},fetch);
+    await update(root,agent,'demo',{...opts,apply:true,confirm:async()=>true});
+  }
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'demo-cli',bin:'demo-cli',version:'1.0.0',ref:'v1'},{...opts,apply:true});
+  commit='2'.repeat(40);
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'demo-cli',bin:'demo-cli',version:'1.0.0',ref:'v1'},{...opts,apply:true});
+  await manageBatch(root,'update','demo',['codex'],{...opts,apply:true,details:false});
+  assert.ok((await fs.lstat(dest('codex'))).isSymbolicLink());
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/revised skill/);
+  assert.doesNotMatch(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/revised skill/);
+  await manageBatch(root,'update','demo',['codex','claude'],{...opts,apply:true,details:false});
+  assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
+});
+
+test('selecting one agent preserves other agents sharing the old skill', async t => {
+  const {root,source,dest,base}=await fixture(t), newer=path.join(base,'new-skill');
+  await fs.cp(source,newer,{recursive:true}); await fs.appendFile(path.join(newer,'SKILL.md'),'new skill');
+  const fetch:import('./types.mjs').FetchSkill=async entry=>entry.ref==='v2' ? {dir:newer,commit:'2'.repeat(40)} : {dir:source,commit:'1'.repeat(40)};
+  let version='1.0.0';
+  const opts={fetch,getVersion:async()=>version,log:()=>{}};
+  for(const agent of ['codex','claude']) {
+    await register(root,agent,'demo','owner/repo',{mode:'shared',ref:'v1',cli:'demo-cli',cliVersion:version,getVersion:opts.getVersion,log:()=>{}},fetch);
+    await update(root,agent,'demo',{...opts,apply:true,confirm:async()=>true});
+  }
+  const oldStore=await fs.realpath(dest('claude'));
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'demo-cli',bin:'demo-cli',version:'2.0.0',ref:'v2'},{...opts,apply:true});
+  version='2.0.0';
+  const previewLines:string[]=[];
+  await manageBatch(root,'update','demo',['codex'],{...opts,apply:false,details:false,log:line=>previewLines.push(line)});
+  assert.ok(previewLines.some(line=>line.includes('SKILL.md')));
+  await manageBatch(root,'update','demo',['codex'],{...opts,apply:true,details:false});
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/new skill/);
+  assert.doesNotMatch(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new skill/);
+  assert.equal(await fs.realpath(dest('claude')),oldStore);
+  assert.notEqual(await fs.realpath(dest('codex')),oldStore);
+  assert.equal((await readManifest(root)).entries.claude.demo.cli?.version,'1.0.0');
+  assert.ok((await fs.lstat(dest('codex'))).isSymbolicLink());
+  await manageBatch(root,'update','demo',['claude'],{...opts,apply:true,details:false});
+  assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));
+});
+
 test('linked upgrade requires explicit selection and restores both sides if the skill commit fails', async t => {
   const {root,source,dest,base}=await fixture(t);
   const originalRef='v1', newRef='v2', installedCommit='1'.repeat(40), candidateCommit='2'.repeat(40);
@@ -990,10 +1133,12 @@ test('multi-agent install, update and remove use a single preview and retain uns
   await fs.appendFile(path.join(source,'SKILL.md'),'next');
   const updateArgs=['update','demo','--agent','codex,claude'];
   const updatePlan=await run(updateArgs);
-  assert.ok(updatePlan.details.affected.includes('dsh'));
-  assert.deepEqual(updatePlan.details.changes,[{path:shared,from:'directory',to:'directory'}]);
+  assert.ok(!updatePlan.details.affected.includes('dsh'));
   await apply(updateArgs);
-  assert.match(await fs.readFile(path.join(shared,'SKILL.md'),'utf8'),/next/);
+  assert.doesNotMatch(await fs.readFile(path.join(shared,'SKILL.md'),'utf8'),/next/);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/next/);
+  assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
+  assert.notEqual(await fs.realpath(dest('codex')),shared);
   const removeArgs=['rm','demo','--agent','codex,claude'];
   await apply(removeArgs);
   assert.ok((await readManifest(root)).entries.dsh.demo);
