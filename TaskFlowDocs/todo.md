@@ -127,3 +127,18 @@
 - Goal: 修复 CLI 已更新时 skill 同步与目标版本核验逻辑
 - Task: `TaskFlowDocs/achieved/2026-12-25-cli-skill-sync/`
 - Next action: None — completed and archived.
+
+## 改进跨设备同步的环境识别、共享 skill 版本命名和保留策略
+
+- ID: TF-20261225-1a7494
+- Status: in_progress
+- Priority: normal
+- Owner: Unknown
+- Source: user-request
+- Kind: defect
+- Added: 2026-12-25
+- Updated: 2026-12-26
+- Goal: 改进跨设备同步的环境识别、共享 skill 版本命名和保留策略
+- Task: `TaskFlowDocs/2026-12-25-shared-version-retention/`
+- Initial files: plan.md=ed28901fe81f27c808002f83b5cdbe52d94c1e710754fb7bb586203794ec84e1 prd.md=b8d80fce8cf03e99547b410b44faf5f3318d409c7588dbe8898746457a4f4582 spec.md=020902bf06b9a32370458ea51ddc659a08b997eb03085f98d0d017698792bc61
+- Next action: Complete PRD / Spec / Plan and request approval.
