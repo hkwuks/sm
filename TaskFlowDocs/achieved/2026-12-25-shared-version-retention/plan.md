@@ -1,7 +1,7 @@
 # Plan — 环境与共享版本管理
 
 > Task version: v1
-> Status: checking
+> Status: completed
 
 ## Spec Pointers
 - `spec.md`

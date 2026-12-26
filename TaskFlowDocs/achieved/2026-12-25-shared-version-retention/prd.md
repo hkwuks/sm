@@ -1,7 +1,7 @@
 # 环境与共享版本管理
 
 > Task version: v1
-> Status: checking
+> Status: completed
 
 ## Goal
 修复同步配置中的机器绑定、版本目录命名与版本保留问题。
