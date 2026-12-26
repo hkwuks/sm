@@ -44,7 +44,8 @@ test('hostname manifest migration is previewed and preserves existing skill regi
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-system-migrate-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const folder=path.join(root,'skill-manager');await fs.mkdir(folder);
   const item={source:'example/repo',ref:null,cli:null,baseline:null};
-  const original={version:2,sources:{demo:['example/repo']},groups:{},environments:{'old-host':{identity:{name:'old-host',host:'old-host',platform:process.platform},targets:{},entries:{codex:{demo:item}}}}};
+  const distro=process.platform==='linux' ? process.env.WSL_DISTRO_NAME : undefined;
+  const original={version:2,sources:{demo:['example/repo']},groups:{},environments:{'old-host':{identity:{name:'old-host',host:'old-host',platform:process.platform,...(distro?{distro}:{})},targets:{},entries:{codex:{demo:item}}}}};
   const file=path.join(folder,'manifest.json'),bytes=JSON.stringify(original);await fs.writeFile(file,bytes);
   const exec=promisify(execFile),cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url));
   const env={...process.env};delete env.SKM_ENV;
@@ -384,11 +385,27 @@ test('a stale environment view cannot overwrite another environment',async t=>{
 
 test('an already-broken foreign shared record does not block unrelated local configuration',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-broken-peer-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const previous=process.env.SKM_ENV;delete process.env.SKM_ENV;t.after(()=>{if(previous!==undefined)process.env.SKM_ENV=previous;});
   const dir=path.join(root,'skill-manager');await fs.mkdir(dir);
   const foreign={source:'owner/repo',ref:null,cli:null,baseline:null,mode:'shared',sharedKey:'missing-key',sharedDir:'missing'};
-  const doc={version:2,sources:{other:['owner/repo']},groups:{},environments:{remote:{identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{},entries:{claude:{other:foreign}}}}};
+  const doc={version:2,sources:{other:['owner/repo']},groups:{},environments:{remote:{identity:{name:'remote',host:'other-machine',platform:process.platform},targets:{},entries:{claude:{other:foreign}}}}};
   await fs.writeFile(path.join(dir,'manifest.json'),JSON.stringify(doc));
   const local=path.join(root,'local');await fs.mkdir(local);
   const {configureTarget}=await import('./skillmgr.mjs');await configureTarget(root,'codex',{directory:local});
   const current=JSON.parse(await fs.readFile(path.join(dir,'manifest.json'),'utf8'));assert.equal(current.environments.remote.entries.claude.other.sharedKey,'missing-key');
+});
+
+test('another machine on the same system does not block local setup or lose its registrations',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-foreign-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const previous=process.env.SKM_ENV;delete process.env.SKM_ENV;t.after(()=>{if(previous!==undefined)process.env.SKM_ENV=previous;});
+  const manager=path.join(root,'skill-manager'),local=path.join(root,'local'),remoteTarget=path.join(root,'remote');
+  await fs.mkdir(manager);await fs.mkdir(local);await fs.mkdir(remoteTarget);
+  const entry={source:'owner/repo',ref:null,cli:null,baseline:null,mode:'copy'};
+  const remote={identity:{name:'remote',host:'other-machine',platform:process.platform},targets:{claude:{kind:'custom',directory:remoteTarget,resolved:remoteTarget}},entries:{claude:{other:entry}}};
+  const original={version:2,sources:{other:['owner/repo']},groups:{},environments:{remote}};
+  const file=path.join(manager,'manifest.json');await fs.writeFile(file,JSON.stringify(original));
+  const {configureTarget}=await import('./skillmgr.mjs');await configureTarget(root,'codex',{directory:local});
+  const result=JSON.parse(await fs.readFile(file,'utf8'));
+  assert.deepEqual(result.environments.remote,remote);
+  assert.equal(result.environments[environmentIdentity().name].targets.codex.directory,local);
 });

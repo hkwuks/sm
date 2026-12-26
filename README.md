@@ -83,7 +83,7 @@ sm env-import dsh --path /absolute/path --json  # preview importing an unassigne
 
 Migration keeps old entries whose paths do not match the current platform as unassigned, including their original target paths. Importing only records the chosen path and entries; it does not install skills. The full previous manifest is saved in a backup. Version 1 clients cannot use the migrated manifest. Separate repository checkouts have separate files; Git synchronization remains the user's responsibility.
 
-Updates retain other environments' registered versions. For shared skills and independent copies, sm keeps the two newest tracked versions in the store and any additional referenced or modified versions; unknown historical data is retained. Update previews list version and backup cleanup candidates; changed candidates require a new preview. Existing hostname-based manifests must be previewed and migrated with `sm migrate`; conflicting registrations are not overwritten. Each environment's CLI is managed locally.
+Updates retain other environments' registered versions. For shared skills and independent copies, sm keeps the two newest tracked versions in the store and any additional referenced or modified versions; unknown historical data is retained. Update previews list version and backup cleanup candidates; changed candidates require a new preview. To use registrations from a hostname-based environment, preview and apply `sm migrate`; other environments do not block current setup, and conflicting registrations are not overwritten. Each environment's CLI is managed locally.
 
 ## Commands
 

@@ -107,7 +107,6 @@ function environmentDocument(value:unknown):EnvironmentManifest {
 }
 function selectedEnvironment(doc:EnvironmentManifest) {
   const identity=activeEnvironment(), selected=doc.environments[identity.name];
-  if(!selected && !process.env.SKM_ENV && Object.values(doc.environments).some(env=>env.identity.host && env.identity.platform===identity.platform))throw Error('存在旧环境记录，请先运行 sm migrate 预览并迁移');
   if(selected && selected.identity.platform!==identity.platform) throw Error(`环境名称已由其他系统使用: ${identity.name}；请指定不同的 --env`);
   return {identity,selected};
 }
