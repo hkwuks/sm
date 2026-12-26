@@ -1,7 +1,7 @@
 # 修复 Ubuntu CI 旧环境拦截
 
 > Task version: v1
-> Status: checking
+> Status: completed
 
 ## Goal
 修复 PR #27 中 Ubuntu CI 因其他机器的旧环境记录而阻断无关本地操作。

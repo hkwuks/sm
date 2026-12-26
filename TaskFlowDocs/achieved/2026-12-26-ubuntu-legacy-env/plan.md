@@ -1,7 +1,7 @@
 # Plan — 修复 Ubuntu CI 旧环境拦截
 
 > Task version: v1
-> Status: checking
+> Status: completed
 
 No spec required — small, self-contained task.
 

@@ -139,14 +139,7 @@
 ## 修复 PR 27 Ubuntu 环境因其他机器旧登记阻断本地配置
 
 - ID: TF-20261226-bca6df
-- Status: in_progress
-- Priority: normal
-- Owner: Unknown
-- Source: user-request
-- Kind: defect
-- Added: 2026-12-26
-- Updated: 2026-12-26
+- Status: done
 - Goal: 修复 PR 27 Ubuntu 环境因其他机器旧登记阻断本地配置
-- Task: `TaskFlowDocs/2026-12-26-ubuntu-legacy-env/`
-- Initial files: plan.md=57291c121ca82fde6596b527baeccea191811d9825c3d80ae0cc6bd618817d9c prd.md=d6a8058160e04caab8521354bfe9ad0c5bfe8a3b157d2428068a2497ca1c0509
-- Next action: Complete PRD / Spec / Plan and request approval.
+- Task: `TaskFlowDocs/achieved/2026-12-26-ubuntu-legacy-env/`
+- Next action: None — completed and archived.
