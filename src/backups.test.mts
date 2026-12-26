@@ -6,7 +6,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { createBackup, listBackups, exportBackup, compactBackups, removeBackup, garbageCollectBackups } from './backups.mjs';
+import { createBackup, listBackups, exportBackup, compactBackups, removeBackup, garbageCollectBackups, markVersionBackupComplete, stageVersionBackups, planVersionBackups, protectedBackupTargets } from './backups.mjs';
 
 async function fixture(t:TestContext) {
   const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-backup-test-'));
@@ -15,6 +15,34 @@ async function fixture(t:TestContext) {
   return {base,root,store:path.join(root,'skill-manager','backup-objects')};
 }
 const manifest={version:1 as const,entries:{}};
+
+test('version backup cleanup preserves referenced, failed and unclassified backups',async t=>{
+  const {root,store}=await fixture(t),old='a'.repeat(64),live='b'.repeat(64);
+  const make=async(keys:string[])=>createBackup(root,manifest,[],'version',[{name:'skill-versions.json',bytes:Buffer.from(JSON.stringify(keys))}]);
+  const expired=await make([old]),shared=await make([old,live]),failed=await make([old]),extra=await make([old]),unknown=await createBackup(root,manifest,[],'unknown');
+  const preexisting=path.join(store,'e'.repeat(64)+'.gz');await fs.writeFile(preexisting,'existing orphan');
+  await markVersionBackupComplete(root,expired);await markVersionBackupComplete(root,shared);
+  await markVersionBackupComplete(root,extra);await fs.writeFile(path.join(extra,'user-note.txt'),'keep');
+  const plan=await planVersionBackups(root,new Set([live]));
+  assert.deepEqual(plan.map(item=>item.name),[path.basename(expired)]);
+  const staged=await stageVersionBackups(root,new Set([live]),plan);
+  await staged.rollback();
+  assert.ok((await listBackups(root)).some(row=>row.name===path.basename(expired)));
+  const committed=await stageVersionBackups(root,new Set([live]),plan);
+  await committed.commit();
+  const remaining=new Set((await listBackups(root)).map(row=>row.name));
+  assert.equal(remaining.has(path.basename(expired)),false);
+  for(const kept of [shared,failed,extra,unknown])assert.equal(remaining.has(path.basename(kept)),true);
+  assert.equal(await fs.readFile(path.join(extra,'user-note.txt'),'utf8'),'keep');
+  assert.equal(await fs.readFile(preexisting,'utf8'),'existing orphan');
+  await exportBackup(root,path.basename(shared),path.join(root,'restore'),{apply:true});
+});
+
+test('unclassified manifest-only backups protect their recorded versions',async t=>{
+  const {root}=await fixture(t);
+  await createBackup(root,{version:1,entries:{},groups:{key:{directory:'demo-v1',commit:null,baseline:null}}},[],'legacy-manifest');
+  assert.deepEqual(await protectedBackupTargets(root),['demo-v1']);
+});
 
 test('unicode paths are preserved by backup and export', async t=>{
   const {base,root}=await fixture(t), source=path.join(base,'中文源目录');

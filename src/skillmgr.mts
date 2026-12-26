@@ -19,8 +19,8 @@ import type {LarkCliInfo} from './lark-cli.mjs';
 export {observeLarkCli} from './lark-cli.mjs';
 import { captureLarkStateFile, larkStatePath, planLarkState, writeLarkStateFile, restoreLarkStateFile } from './lark-state.mjs';
 import type { CliInstallation, CliRelease, CliPackageOps } from './cli-packages.mjs';
-import { createBackup, listBackups, exportBackup, compactBackups, removeBackup, garbageCollectBackups } from './backups.mjs';
-import { belongsToPlatform, environmentIdentity, migrateEnvironmentManifest } from './environments.mjs';
+import { createBackup, listBackups, exportBackup, compactBackups, removeBackup, garbageCollectBackups, stageVersionBackups, markVersionBackupComplete, planVersionBackups, protectedBackupTargets, versionBackupAssociations } from './backups.mjs';
+import { belongsToPlatform, environmentIdentity, migrateEnvironmentManifest, migrateSystemEnvironments, expiredSharedVersions } from './environments.mjs';
 import type { EnvironmentManifest } from './environments.mjs';
 
 export const agents = ['codex', 'claude', 'dsh', 'opencode'];
@@ -107,7 +107,7 @@ function environmentDocument(value:unknown):EnvironmentManifest {
 }
 function selectedEnvironment(doc:EnvironmentManifest) {
   const identity=activeEnvironment(), selected=doc.environments[identity.name];
-  if(selected && (selected.identity.host.toLowerCase()!==identity.host.toLowerCase() || selected.identity.platform!==identity.platform || (selected.identity.distro??'')!==(identity.distro??''))) throw Error(`环境名称已由其他主机或系统使用: ${identity.name}；请指定不同的 --env`);
+  if(selected && selected.identity.platform!==identity.platform) throw Error(`环境名称已由其他系统使用: ${identity.name}；请指定不同的 --env`);
   return {identity,selected};
 }
 function foreignRevision(doc:EnvironmentManifest,name:string) {
@@ -139,25 +139,49 @@ function refreshSources(doc:EnvironmentManifest) {
   }
   doc.sources=sources;
 }
-export async function saveManifest(root: string, data: Manifest) {
-  const current=await rawManifest(root);
-  const doc:EnvironmentManifest=current.value===null ? {version:2,sources:{},groups:{},environments:{}} : environmentDocument(current.value);
+function prepareManifest(doc:EnvironmentManifest,data:Manifest) {
   const {identity}=selectedEnvironment(doc);
   if(data.revision!==undefined && data.revision!==foreignRevision(doc,identity.name))throw Error('其他环境的清单在操作期间发生变化');
+  const previousEntries=Object.values(doc.environments).map(env=>env.entries);
   doc.environments[identity.name]={identity,targets:structuredClone(data.targets??{}),entries:structuredClone(data.entries),...(data.cliMappings?{cliMappings:structuredClone(data.cliMappings)}:{})};
   const previousGroups=doc.groups;doc.groups=structuredClone(data.groups??{});
+  let sequence=Math.max(0,...Object.values(doc.groups).map(group=>Number.isSafeInteger(group.sequence) && group.sequence!>0 ? group.sequence! : 0));
+  const ambiguousGroups=new Set<string>();
+  const allEntries=[...previousEntries,...Object.values(doc.environments).map(env=>env.entries),...(doc.unassigned?[doc.unassigned.entries]:[])];
+  for(const agents of allEntries)for(const skills of Object.values(agents))for(const [name,entry] of Object.entries(skills)) {
+    if(!entry.sharedKey || !doc.groups[entry.sharedKey])continue;
+    const group=doc.groups[entry.sharedKey];
+    if(ambiguousGroups.has(entry.sharedKey))continue;
+    if(group.skill && group.skill!==name){delete group.skill;delete group.sequence;ambiguousGroups.add(entry.sharedKey);continue;}
+    group.skill=name;
+    if(group.sequence===undefined)group.sequence=++sequence;
+  }
   for(const [other,env] of Object.entries(doc.environments))if(other!==identity.name)for(const skills of Object.values(env.entries))for(const entry of Object.values(skills))
     if(entry.sharedKey && previousGroups[entry.sharedKey] && !doc.groups[entry.sharedKey])throw Error('其他环境仍引用被移除的共享记录: '+other);
   for(const skills of Object.values(doc.unassigned?.entries??{}))for(const entry of Object.values(skills))
     if(entry.sharedKey && previousGroups[entry.sharedKey] && !doc.groups[entry.sharedKey])throw Error('待归属记录仍引用被移除的共享记录');
   refreshSources(doc);
+  return doc;
+}
+export async function saveManifest(root: string, data: Manifest) {
+  const current=await rawManifest(root);
+  const doc=prepareManifest(current.value===null ? {version:2,sources:{},groups:{},environments:{}} : environmentDocument(current.value),data);
+  data.groups=structuredClone(doc.groups);
   await writeRawManifest(root,doc,current.revision);
 }
 export async function migrateManifest(root:string,opts:ChangeOptions={}) {
   const run=async()=>{
     const current=await rawManifest(root);
     if(current.value===null)throw Error('没有需要迁移的清单');
-    if(isRecord(current.value) && current.value.version===2)return {status:'already-migrated'};
+    if(isRecord(current.value) && current.value.version===2) {
+      const old=environmentDocument(current.value),next=migrateSystemEnvironments(old);
+      if(same(old,next))return {status:'already-migrated'};
+      opts.review?.({previous:old,result:next,revision:current.revision});
+      if(!opts.apply)return {environments:Object.keys(next.environments).sort()};
+      const backup=await createBackup(root,old as unknown as Manifest,[],'migrate-environments');
+      await writeRawManifest(root,next,current.revision);
+      return {environments:Object.keys(next.environments).sort(),backup};
+    }
     const legacy=current.value as Manifest, identity=activeEnvironment();
     const result=migrateEnvironmentManifest(legacy,identity);
     opts.log?.(`迁移到环境 ${identity.name}；保留未归属 Agent: ${result.unassignedAgents.join(', ') || '无'}`);
@@ -230,7 +254,7 @@ export async function abandonAgent(root:string,agent:string,environment:string|u
     if(!state || (!Object.hasOwn(state.entries,agent) && !Object.hasOwn(state.targets,agent)))throw Error('没有该环境的 Agent 登记');
     const entries=structuredClone(state.entries[agent]??{}),target=state.targets[agent];
     const otherEnv=pending ? undefined : doc.environments[environmentName];
-    const sameHost=pending || Boolean(otherEnv && otherEnv.identity.host.toLowerCase()===identity.host.toLowerCase() && otherEnv.identity.platform===identity.platform);
+    const sameHost=pending || Boolean(otherEnv && otherEnv.identity.platform===identity.platform);
     const warnings:string[]=[],moves:Array<{dest:string;canonical:string;link:string;content:Snapshot}>=[];
     let directory:string|undefined;
     if(target && sameHost && belongsToPlatform(target,identity.platform))try{
@@ -242,7 +266,7 @@ export async function abandonAgent(root:string,agent:string,environment:string|u
       let overlap=false;
       for(const [name,env] of Object.entries(doc.environments))for(const [other,record] of Object.entries(env.targets)){
         if(name===environmentName && other===agent)continue;
-        if(env.identity.host.toLowerCase()!==identity.host.toLowerCase() || env.identity.platform!==identity.platform)continue;
+        if(env.identity.platform!==identity.platform)continue;
         try{if(samePhysical(await verifyTarget(record),directory))overlap=true;}catch{overlap=true;}
       }
       if(overlap)warnings.push('旧目标与其他 Agent 共用或无法核实；保留旧链接，可能看到共享内容的后续变化');
@@ -500,7 +524,7 @@ function safeSharedName(name: string) {
 function validSharedDirectory(name: unknown): name is string {
   return typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name) && !name.endsWith('.') && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
 }
-async function allocateSharedDirectory(root: string, data: Manifest, name: string) {
+async function allocateSharedDirectory(root: string, data: Manifest, name: string, ref?:string|null, commit?:string|null, versioned=false, identity?:string) {
   const store = path.join(root, 'skill-manager', 'store');
   for (const p of [path.dirname(store), store]) {
     const info = await assertNoLink(p);
@@ -512,9 +536,11 @@ async function allocateSharedDirectory(root: string, data: Manifest, name: strin
   }));
   try { for (const item of await fs.readdir(store)) used.add(item.toLowerCase()); }
   catch (error) { if (!missing(error)) throw error; }
-  const base = safeSharedName(name);
-  let candidate = base;
-  for (let suffix = 2; used.has(candidate.toLowerCase()); suffix++) candidate = `${base}-${suffix}`;
+  const base = safeSharedName(name), version=ref && /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(ref) ? ref.replace('+','-') : versioned ? commit?.slice(0,12) : undefined;
+  let candidate = version ? `${base}-${version}` : base;
+  if (used.has(candidate.toLowerCase()) && commit && version!==commit.slice(0,12)) candidate=`${candidate}-${commit.slice(0,12)}`;
+  if (used.has(candidate.toLowerCase()) && identity) candidate=`${candidate}-${identity.slice(0,8)}`;
+  if (used.has(candidate.toLowerCase())) throw Error('共享版本目录已存在，不能覆盖: '+candidate);
   return candidate;
 }
 async function sharedLocation(root: string, name: string, entry: SkillEntry) {
@@ -525,6 +551,112 @@ async function sharedLocation(root: string, name: string, entry: SkillEntry) {
     if (info && !info.isDirectory()) throw Error(`共享目录不是目录: ${p}`);
   }
   return canonical;
+}
+type RetentionPlan={versions:Array<{name:string;key:string;group:NonNullable<Manifest['groups']>[string]}>;backups:Array<{name:string;fingerprint:string}>;currentBackupExpires:boolean;warning?:string};
+// shortcut: empty directory edits are indistinguishable, upgrade when snapshots record directories.
+async function hasEmptyDirectories(directory:string):Promise<boolean> {
+  if(!(await assertNoLink(directory))?.isDirectory())throw Error('版本目录不存在或类型无效: '+directory);
+  const entries=await fs.readdir(directory,{withFileTypes:true});
+  if(!entries.length)return true;
+  for(const entry of entries)if(entry.isDirectory() && await hasEmptyDirectories(path.join(directory,entry.name)))return true;
+  return false;
+}
+async function planRetention(root:string,next:Manifest,names:string[],backupKeys:string[],ignoreBackup?:string):Promise<RetentionPlan> {
+  const {value}=await rawManifest(root);
+  const doc=prepareManifest(value===null ? {version:2,sources:{},groups:{},environments:{}} : structuredClone(environmentDocument(value)),next);
+  const store=path.join(root,'skill-manager','store'),versions:RetentionPlan['versions']=[];
+  await assertNoLink(path.dirname(store));await assertNoLink(store);
+  let protectedTargets:Set<string>;
+  try {protectedTargets=new Set(await protectedBackupTargets(root,ignoreBackup));}
+  catch(error) {return {versions:[],backups:[],currentBackupExpires:false,warning:'无法核实备份，跳过本次版本和备份清理: '+errorMessage(error)};}
+  for(const name of names)for(const key of expiredSharedVersions(doc,name)) {
+    const group=doc.groups[key];
+    if(!group || !validSharedDirectory(group.directory) || !group.baseline)continue;
+    if(protectedTargets.has(group.directory.toLowerCase()))continue;
+    if(Object.entries(doc.groups).some(([other,item])=>other!==key && item.directory.toLowerCase()===group.directory.toLowerCase()))continue;
+    try {
+      const directory=path.join(store,group.directory);
+      if(same(await snapshot(directory),group.baseline) && !await hasEmptyDirectories(directory))versions.push({name,key,group:structuredClone(group)});
+    } catch { /* Unverifiable content is retained. */ }
+  }
+  const live=new Set(Object.keys(doc.groups));for(const item of versions)live.delete(item.key);
+  try {
+    const associations=await versionBackupAssociations(root),links=[backupKeys,...associations.map(item=>item.keys)];
+    for(const item of associations)if(!item.cleanable)for(const key of item.keys)if(doc.groups[key])live.add(key);
+    let changed=true;
+    while(changed) {
+      changed=false;
+      for(const keys of links)if(keys.some(key=>live.has(key)))for(const key of keys)if(doc.groups[key] && !live.has(key)){live.add(key);changed=true;}
+    }
+    const retainedVersions=versions.filter(item=>!live.has(item.key));
+    const backups=associations.filter(item=>item.cleanable && item.keys.every(key=>!live.has(key))).map(({name,fingerprint})=>({name,fingerprint}));
+    return {versions:retainedVersions,backups,currentBackupExpires:backupKeys.length>0 && backupKeys.every(key=>!live.has(key))};
+  }
+  catch(error) {return {versions:[],backups:[],currentBackupExpires:false,warning:'无法核实备份，跳过本次版本和备份清理: '+errorMessage(error)};}
+}
+async function pruneAfterUpdate(root:string,_names:string[],backup:string,plan:RetentionPlan,log:Log) {
+  try {await markVersionBackupComplete(root,backup);} catch(error) {log('保留无法标记的备份: '+errorMessage(error));return;}
+  if(plan.warning)return;
+  if(!plan.versions.length && !plan.backups.length && !plan.currentBackupExpires)return;
+  const held:Array<{original:string;path:string;content:Snapshot}>=[];
+  let staged:Awaited<ReturnType<typeof stageVersionBackups>>|undefined,committed=false;
+  try {
+    const current=await rawManifest(root);if(current.value===null)throw Error('清单缺失');
+    const doc=environmentDocument(current.value),store=path.join(root,'skill-manager','store');
+    await assertNoLink(path.dirname(store));await assertNoLink(store);
+    const pinned=new Set(await protectedBackupTargets(root)),keys=new Set(plan.versions.map(item=>item.key));
+    for(const item of plan.versions) {
+      const group=doc.groups[item.key];
+      if(!group || !same(group,item.group) || !expiredSharedVersions(doc,item.name).includes(item.key) || pinned.has(group.directory.toLowerCase()))throw Error('过期版本引用已变化');
+      if(!validSharedDirectory(group.directory) || !group.baseline || Object.entries(doc.groups).some(([other,value])=>other!==item.key && value.directory.toLowerCase()===group.directory.toLowerCase()))throw Error('过期版本目录无法核实');
+      const directory=path.join(store,group.directory);
+      if(!same(await snapshot(directory),group.baseline) || await hasEmptyDirectories(directory))throw Error('过期版本内容已变化');
+    }
+    const live=new Set(Object.keys(doc.groups));for(const key of keys)live.delete(key);
+    const eligible=await planVersionBackups(root,live),allowed=[...plan.backups];
+    if(plan.currentBackupExpires) {
+      const currentBackup=eligible.find(item=>item.name===path.basename(backup));
+      if(!currentBackup)throw Error('本次备份仍被保留版本引用');
+      allowed.push(currentBackup);
+    }
+    const approved=new Map(allowed.map(item=>[item.name,item.fingerprint]));
+    for(const item of await versionBackupAssociations(root))if(item.keys.some(key=>keys.has(key)) && approved.get(item.name)!==item.fingerprint)throw Error('存在未预览的版本备份引用: '+item.name);
+    staged=await stageVersionBackups(root,live,allowed);
+    for(const item of plan.versions) {
+      const original=path.join(store,item.group.directory),target=path.join(store,'.sm-expired-'+uid());
+      if(!same(await snapshot(original),item.group.baseline) || await hasEmptyDirectories(original))throw Error('清理期间版本内容发生变化');
+      await fs.rename(original,target);held.push({original,path:target,content:item.group.baseline!});
+      if(!same(await snapshot(target),item.group.baseline) || await hasEmptyDirectories(target))throw Error('清理期间版本内容发生变化');
+    }
+    const latest=await rawManifest(root);
+    if(latest.revision!==current.revision)throw Error('清理期间清单发生变化');
+    const next=structuredClone(doc);for(const key of keys)delete next.groups[key];
+    if(keys.size)await writeRawManifest(root,next,current.revision);
+    committed=true;
+    for(const item of held) {
+      if(!same(await snapshot(item.path),item.content) || await hasEmptyDirectories(item.path))throw Error('待清理暂存版本已变化: '+item.path);
+      await fs.rm(item.path,{recursive:true});
+    }
+    await staged.commit();
+    for(const item of plan.versions)log('已清理过期版本: '+item.group.directory);
+    for(const item of allowed)log('已清理过期备份: '+item.name);
+  } catch(error) {
+    if(!committed) {
+      const failures:string[]=[];
+      for(const item of [...held].reverse())try {await fs.rename(item.path,item.original);} catch(e) {failures.push(errorMessage(e));}
+      if(staged)try {await staged.rollback();} catch(e) {failures.push(errorMessage(e));}
+      log('跳过过期清理: '+errorMessage(error)+(failures.length?'；恢复失败: '+failures.join('；'):''));
+    } else {
+      let recovery='';
+      if(staged)try {await staged.rollback();} catch(e) {recovery='；备份恢复失败: '+errorMessage(e);}
+      log('过期清理中断，请检查暂存目录和备份引用: '+errorMessage(error)+recovery);
+    }
+  }
+}
+function versionKeys(data:Manifest,names:string[],agents:string[]):string[] {
+  const keys:string[]=[];
+  for(const agent of agents)for(const name of names)if(data.entries[agent]?.[name]?.sharedKey)keys.push(data.entries[agent][name].sharedKey!);
+  return keys;
 }
 async function inspectTarget(root: string, name: string, entry: SkillEntry, dest: string): Promise<{kind:'missing' | 'directory' | 'link'; content: Snapshot | null}> {
   const info = await statSafe(dest);
@@ -570,15 +702,15 @@ async function foreignSharedRefs(root:string,key:string|undefined) {
   const {value}=await rawManifest(root);if(value===null)return [];
   const doc=environmentDocument(value),identity=activeEnvironment(),refs:Array<{environment:string;host:string|null;agent:string}>=[];
   for(const [name,env] of Object.entries(doc.environments))if(name!==identity.name)for(const [agent,skills] of Object.entries(env.entries))
-    if(Object.values(skills).some(entry=>entry.sharedKey===key))refs.push({environment:name,host:env.identity.host,agent});
+    if(Object.values(skills).some(entry=>entry.sharedKey===key))refs.push({environment:name,host:env.identity.host??null,agent});
   for(const [agent,skills] of Object.entries(doc.unassigned?.entries??{}))if(Object.values(skills).some(entry=>entry.sharedKey===key))refs.push({environment:'待归属',host:null,agent});
   return refs;
 }
 async function protectForeignSharedWrite(root:string,key:string|undefined,log:Log) {
-  const refs=await foreignSharedRefs(root,key),identity=activeEnvironment();
+  const refs=await foreignSharedRefs(root,key);
   if(refs.length)log('其他环境的共享登记: '+refs.map(r=>r.environment+'/'+r.agent).join(', '));
-  if(refs.some(r=>!r.host))log('待归属的旧引用不阻碍更新；若旧链接仍指向共享目录，也可能看到更新。可用 sm abandon 解除登记。');
-  if(refs.some(r=>r.host?.toLowerCase()===identity.host.toLowerCase()))throw Error('同机环境可能使用同一共享内容，无法核实其引用；拒绝修改共享内容');
+  if(refs.some(r=>r.environment==='待归属'))log('待归属的旧引用仍指向共享内容，必须保留旧版本。');
+  if(refs.length)throw Error('其他环境仍引用共享内容；必须为更新创建独立版本');
 }
 async function linkedRefs(root: string, data: Manifest, name: string, key: string | undefined, canonical: string) {
   const refs: Array<{agent:string;dest:string}> = [];
@@ -691,14 +823,16 @@ export async function register(root: string, agent: string, name: string, source
     if (mode === 'shared') {
       entry.sharedKey = groupKey(name,entry);
       data.groups ??= {};
-      const group = data.groups[entry.sharedKey] ?? {baseline:null,commit:null,directory:await allocateSharedDirectory(root,data,name)};
-      if (!validSharedDirectory(group.directory)) throw Error('共享目录记录无效，请先迁移旧数据');
-      data.groups[entry.sharedKey] = group;
-      entry.sharedDir = group.directory;
     }
     await ensureNoCollision(root,data,agent,name,entry);
     if (entry.cli) await verifyCli(entry, options.getVersion);
     await inStage(entry, name, async ({dir, commit}) => {
+      if(entry.sharedKey && data.groups) {
+        const identity=commit ?? sha(Buffer.from(JSON.stringify(await snapshot(dir))));
+        const group=data.groups[entry.sharedKey] ?? {baseline:null,commit:null,directory:await allocateSharedDirectory(root,data,name,entry.ref,identity,false,entry.sharedKey)};
+        if(!validSharedDirectory(group.directory))throw Error('共享目录记录无效，请先迁移旧数据');
+        data.groups[entry.sharedKey]=group;entry.sharedDir=group.directory;
+      }
       const before = await inspectTarget(root,name,entry,dest), local = before.content, remote = await snapshot(dir);
       await verifyDeclaredCli(entry, [dir, ...(local ? [dest] : [])]);
       entry.baseline = local !== null && sameSkillContent(local, remote) ? local : null;
@@ -731,9 +865,10 @@ export interface ManagementOptions extends ChangeOptions {
   fetch?: FetchSkill;
 }
 
-async function backupState(root: string, data: Manifest, paths: string[], label: string, extras:Array<{name:string;bytes:Buffer}>=[]) {
+async function backupState(root: string, data: Manifest, paths: string[], label: string, extras:Array<{name:string;bytes:Buffer}>=[], versionKeys:string[]=[]) {
   const raw=await rawManifest(root);
-  return createBackup(root,(raw.value??data) as Manifest,paths,label,extras);
+  const metadata=versionKeys.length?[{name:'skill-versions.json',bytes:Buffer.from(JSON.stringify([...new Set(versionKeys)]))}]:[];
+  return createBackup(root,(raw.value??data) as Manifest,paths,label,[...extras,...metadata]);
 }
 
 async function discardHeld(held: string, kind: 'link'|'directory', content: Snapshot | null, linkTarget: string | null, log: Log = output) {
@@ -833,14 +968,17 @@ export async function declareLocal(root:string,name:string,input:string[],opts:C
     refreshSources(doc);
     opts.review?.({action:'local',name,revision:current.revision,targets,affected,doc});
     if(!opts.apply)return result;
-    const backup=await createBackup(root,(previous??view) as Manifest,[],'local-'+name);
+    const associatedVersions=[...keys];
+    const backup=await backupState(root,(previous??view) as Manifest,[],'local-'+name,[],associatedVersions);
     for(const target of targets){
       if(!samePhysical(path.join(await agentDirectory(root,target.agent,view),name),target.dest))throw Error('声明期间 Agent 目录发生变化；备份: '+backup);
       const entry=getEntry(view,target.agent,name);
       const after=await inspectTarget(root,name,entry ?? {source:null,ref:null,cli:null,baseline:null,mode:'copy'},target.dest);
       if(after.kind==='missing' || !same(after.content,target.content))throw Error('声明期间内容发生变化；备份: '+backup);
     }
-    await writeRawManifest(root,doc,current.revision);log('清单备份: '+backup);return {...result,backup};
+    await writeRawManifest(root,doc,current.revision);
+    if(associatedVersions.length)try {await markVersionBackupComplete(root,backup);} catch(error) {log('保留无法标记的备份: '+errorMessage(error));}
+    log('清单备份: '+backup);return {...result,backup};
   };
   return opts.apply ? withLock(root,run) : run();
 }
@@ -1121,8 +1259,7 @@ export async function share(root: string, name: string, inputAgents: string[], o
     if (!first || !content) throw Error('请先接管该 skill');
     const key = groupKey(name,first);
     const group = data.groups?.[key];
-    const directory = group?.directory ?? await allocateSharedDirectory(root,data,name);
-    if (first.cliTakeover && name.startsWith('lark-') && directory !== name) throw Error('Lark 的共享目录必须使用原始 skill 名称，以保护相互引用');
+    const directory = group?.directory ?? await allocateSharedDirectory(root,data,name,first.ref,first.commit);
     const nextEntry: SkillEntry = {...first,mode:'shared',sharedKey:key,sharedDir:directory,baseline:content};
     const canonical = await sharedLocation(root,name,nextEntry);
     const stored = await snapshot(canonical);
@@ -1156,14 +1293,14 @@ export async function share(root: string, name: string, inputAgents: string[], o
       ? [{...target,entry:target.entry}] : []);
     const next = structuredClone(data);
     next.groups ??= {};
-    next.groups[key] = {directory,commit:first.commit ?? null,baseline:content};
+    next.groups[key] = {...group,directory,commit:first.commit ?? null,baseline:content};
     for (const {agent} of targets) next.entries[agent][name] = nextEntry;
 
     log('副本备份目录: ' + path.join(root,'skill-manager','backups'));
     opts.review?.({action:'share',name,manifest:data,targets,shared:canonical,stored,result});
     if (opts.apply === false) return result;
     await verifyBatchTargets(root,data,name,selected,targets,true);
-    const backup = await backupState(root,data,unique.map(target => target.dest),'share-'+name);
+    const backup = await backupState(root,data,unique.map(target => target.dest),'share-'+name,[],[key]);
     await verifyBatchTargets(root,data,name,selected,targets,true);
     if (!same(await snapshot(canonical),stored)) throw Error('操作期间共享目录发生变化');
     const held: Array<{target: BatchTarget; hold: string}> = [];
@@ -1199,6 +1336,7 @@ export async function share(root: string, name: string, inputAgents: string[], o
       if (staging) await fs.rm(staging,{recursive:true,force:true}).catch(error=>log('暂存目录清理失败: ' + errorMessage(error)));
     }
     for (const {target,hold} of held) await discardHeld(hold,'directory',target.before.content,null,log);
+    try {await markVersionBackupComplete(root,backup);} catch(error) {log('保留无法标记的备份: '+errorMessage(error));}
     log('备份: ' + backup);
     return {...result,backup};
   };
@@ -1343,7 +1481,7 @@ function bindLinkedVersion(data:Manifest,name:string,agents:string[],mapping:Cli
     if (groups.has(previous)) continue;
     const group=data.groups?.[previous];
     if (!data.groups || !group || data.groups[next]) throw Error('CLI 绑定变更与现有共享组冲突');
-    data.groups[next]={...group,...(forkDirectory?{directory:forkDirectory}:{}),commit:mapping.commit};
+    data.groups[next]={...group,...(forkDirectory?{directory:forkDirectory,sequence:undefined}:{}),commit:mapping.commit};
     if(!forkDirectory)delete data.groups[previous];
     groups.set(previous,next);
   }
@@ -1552,11 +1690,11 @@ export async function syncLarkState(root:string,opts:LarkSyncOptions={}) {
         }
       };
       await check();
-      const raw=await rawManifest(root);
-      const backup=await createBackup(root,(raw.value??manifest) as Manifest,[],'sync-lark',[
+      const associatedVersions=verified.map(item=>item.entry.sharedKey).filter((key):key is string=>Boolean(key));
+      const backup=await backupState(root,manifest,[],'sync-lark',[
         ...(stateBefore.bytes?[{name:'lark-state.json',bytes:stateBefore.bytes}]:[]),
         {name:'lark-state-info.json',bytes:Buffer.from(JSON.stringify({file,existed:stateBefore.bytes!==null,mode:stateBefore.mode},null,2)+'\n')},
-      ]);
+      ],associatedVersions);
       await check();
       state.updated_at=new Date().toISOString();
       const written=await writeLarkStateFile(stateBefore,Buffer.from(JSON.stringify(state,null,2)+'\n'));
@@ -1564,6 +1702,7 @@ export async function syncLarkState(root:string,opts:LarkSyncOptions={}) {
         try {await restoreLarkStateFile(written);}catch(rollback){throw Error(errorMessage(error)+'；Lark 状态恢复失败: '+errorMessage(rollback)+'；备份: '+backup,{cause:error});}
         throw Error(errorMessage(error)+'；Lark 状态已恢复；备份: '+backup,{cause:error});
       }
+      if(associatedVersions.length)try {await markVersionBackupComplete(root,backup);} catch(error) {log('保留无法标记的备份: '+errorMessage(error));}
       log('备份: '+backup);
       return {...result,state,backup};
     } finally {await fs.rm(stage,{recursive:true,force:true});}
@@ -1657,7 +1796,6 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
         const canonical=await sharedLocation(root,name,first), group=original.groups?.[first.sharedKey];
         const foreign=await foreignSharedRefs(root,first.sharedKey);
         const localUnselected=Object.entries(original.entries).some(([agent,skills])=>skills[name]?.sharedKey===first.sharedKey && !items.some(item=>item.agent===agent));
-        const forkDirectory=foreign.length || localUnselected ? await allocateSharedDirectory(root,next,name) : undefined;
         if (group && Object.entries(original.groups ?? {}).some(([key,other]) => key !== first.sharedKey &&
           validSharedDirectory(other.directory) && other.directory.toLowerCase() === group.directory.toLowerCase())) {
           throw Error('共享目录被多个来源占用: '+name);
@@ -1687,14 +1825,17 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
         if (prior && !same(validCliMapping(prior),mapping)) throw Error('CLI 版本映射冲突: '+name);
         if (!prior) mappings.push(mapping);
         const matching=Object.values(original.entries).map(skills=>skills[name]).find(entry=>entry?.mode==='shared' && entry.sharedKey!==first.sharedKey && entry.source===mapping.source && entry.ref===mapping.ref && entry.cli?.name===bin && entry.cli.version===mapping.version && entry.commit===mapping.commit && entry.sharedKey && sameSkillContent(original.groups?.[entry.sharedKey]?.baseline ?? null,remote));
-        let reuseCanonical:string|undefined;
+        let reuseCanonical:string|undefined, forkDirectory:string|undefined;
         if (matching?.sharedKey && matching.sharedDir) {
           reuseCanonical=await sharedLocation(root,name,matching);
           const existing=await pathState(reuseCanonical);
           if(existing.kind!=='directory' || !sameSkillContent(existing.content,remote))throw Error('目标共享内容与已核实版本不一致: '+name);
           observed.push({dest:reuseCanonical,state:existing});
           for(const agent of agentsForName){const entry=next.entries[agent][name];entry.ref=mapping.ref;entry.cli={name:bin,version:mapping.version};entry.commit=mapping.commit;entry.sharedKey=matching.sharedKey;entry.sharedDir=matching.sharedDir;if(matching.sharedVariant)entry.sharedVariant=matching.sharedVariant;else delete entry.sharedVariant;}
-        } else bindLinkedVersion(next,name,agentsForName,mapping,forkDirectory);
+        } else {
+          forkDirectory=foreign.length || localUnselected || first.commit!==loaded.commit ? await allocateSharedDirectory(root,next,name,opts.ref,loaded.commit,true) : undefined;
+          bindLinkedVersion(next,name,agentsForName,mapping,forkDirectory);
+        }
         const newEntry=next.entries[agentsForName[0]][name], updatedGroup=next.groups?.[newEntry.sharedKey!];
         if (!updatedGroup) throw Error('更新后的共享记录缺失: '+name);
         updatedGroup.baseline=remote; updatedGroup.commit=loaded.commit;
@@ -1719,17 +1860,27 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
         log(name+': '+changeList(stored.content,remote).map(c=>c.kind+' '+c.name).join(', '));
       }
       next.cliMappings=[...next.cliMappings ?? [],...mappings];
+      let retention:RetentionPlan|undefined;
+      let pendingBackup:string|undefined;
+      const associatedVersions=versionKeys(original,names,selected);
       const verify=async()=>{
         if (!same(await readManifest(root),original)) throw Error('操作期间清单发生变化');
         for (const item of observed) if (!matchingPathState(await pathState(item.dest),item.state)) throw Error('操作期间目标发生变化: '+item.dest);
         for (const [name,items] of entries) for (const {agent} of items) await protectExternal(root,original,agent,name);
+        if(retention && !same(await planRetention(root,next,names,associatedVersions,pendingBackup),retention))throw Error('过期版本或备份在预览后发生变化');
       };
       await verify();
       const lark=await prepareLinkedLark(root,original,loaded,names,next,installation,opts,temp);
-      const result={bin,packageName:opts.packageName,previous:installation.version,version:opts.version,ref:opts.ref,commit:loaded.commit,agents:selected,names,...(lark?{lark:lark.summary}:{}),changes:operations.map(x=>({path:x.dest,files:changeList((x.before as Extract<PathState,{kind:'directory'}>).content,(x.after as Extract<PlannedPath,{kind:'directory'}>).content)}))};
-      opts.review?.({action:'sync-cli',root,manifest:original,selected,installation,release,rollback,result,replaceLocal:opts.replaceLocal ?? false,effects:operations.map(x=>({dest:x.dest,before:x.before,after:pathFingerprint(x.after)}))});
+      retention=await planRetention(root,next,names,associatedVersions);
+      if(retention.warning)log(retention.warning);
+      for(const item of retention.versions)log('更新成功后清理过期版本: '+item.group.directory);
+      for(const item of retention.backups)log('更新成功后清理过期备份: '+item.name);
+      if(retention.currentBackupExpires)log('更新成功后本次旧版本备份也将过期清理');
+      const result={bin,packageName:opts.packageName,previous:installation.version,version:opts.version,ref:opts.ref,commit:loaded.commit,agents:selected,names,retention:{versions:retention.versions.map(item=>item.group.directory),backups:retention.backups.map(item=>item.name),currentBackupExpires:retention.currentBackupExpires,...(retention.warning?{warning:retention.warning}:{})},...(lark?{lark:lark.summary}:{}),changes:operations.map(x=>({path:x.dest,files:changeList((x.before as Extract<PathState,{kind:'directory'}>).content,(x.after as Extract<PlannedPath,{kind:'directory'}>).content)}))};
+      opts.review?.({action:'sync-cli',root,manifest:original,selected,installation,release,rollback,result,retention,replaceLocal:opts.replaceLocal ?? false,effects:operations.map(x=>({dest:x.dest,before:x.before,after:pathFingerprint(x.after)}))});
       if (!opts.apply) return result;
-      const backup=await backupState(root,original,operations.map(x=>x.dest),'sync-cli-'+bin,lark?.extras);
+      const backup=await backupState(root,original,operations.map(x=>x.dest),'sync-cli-'+bin,lark?.extras,associatedVersions);
+      pendingBackup=path.basename(backup);
       if (alreadyInstalled) {
         const verifyCurrent=async()=>{
           const current=await ops.locate(opts.packageName,bin);
@@ -1742,7 +1893,9 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
         const linked:LinkedUpgrade={mapping:validCliMapping({name:names[0],source:opts.source,packageName:opts.packageName,bin,version:opts.version,ref:opts.ref,commit:loaded.commit}),installation,release,rollback};
         await applyLinkedVersion(linked,ops,async verifyCliVersion=>{await verify();await applyPathChanges(root,original,next,operations,backup,opts,verifyCliVersion,lark?.effect);},verify);
       }
-      log('备份: '+backup); return {...result,backup};
+      await pruneAfterUpdate(root,names,backup,retention,log);
+      const keptBackup=Boolean(await statSafe(backup));log(keptBackup?'备份: '+backup:'本次过期版本备份已清理');
+      return {...result,backup,...(!keptBackup?{backupExpired:true}:{})};
     } finally { await fs.rm(temp,{recursive:true,force:true}); }
   };
   return opts.apply ? withLock(root,run) : run();
@@ -1872,7 +2025,11 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
         if (entry.mode === 'shared') {
           entry.sharedKey=groupKey(name,entry);
           planning.groups ??= {};
-          const group=planning.groups[entry.sharedKey] ?? {baseline:null,commit:null,directory:await allocateSharedDirectory(root,planning,name)};
+          let group=planning.groups[entry.sharedKey];
+          if(!group) {
+            const identity=await inStage(entry,name,async({dir,commit})=>commit ?? sha(Buffer.from(JSON.stringify(await snapshot(dir)))),opts.fetch);
+            group={baseline:null,commit:null,directory:await allocateSharedDirectory(root,planning,name,entry.ref,identity,false,entry.sharedKey)};
+          }
           planning.groups[entry.sharedKey]=group;
           entry.sharedDir=group.directory;
         }
@@ -1913,6 +2070,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
     const affected=new Set(selected);
     const cleanup=new Map<string,string>();
     const retainedShared=new Set<string>();
+    const copyHistoryKeys:string[]=[];
     try {
       let currentMapping:CliMapping|undefined;
       const first=action==='update' ? getEntry(original,selected[0],name) : undefined;
@@ -1960,7 +2118,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       const targetMapping=linked?.mapping ?? currentMapping;
       const originalFirst=getEntry(original,selected[0],name);
       const localUnselected=action==='update' && originalFirst?.sharedKey && Object.entries(original.entries).some(([agent,items])=>items[name]?.sharedKey===originalFirst.sharedKey && !selected.includes(agent));
-      let splitShared=Boolean(localUnselected && !targetMapping);
+      let splitShared=Boolean(action==='update' && originalFirst?.sharedKey && original.groups?.[originalFirst.sharedKey]?.baseline && !targetMapping);
       if (originalFirst?.sharedKey && action==='update') {
         const desired={...originalFirst,...(targetMapping ? {ref:targetMapping.ref,cli:{name:targetMapping.bin,version:targetMapping.version}} : {})};
         const candidates=Object.values(original.entries).map(items=>items[name]).filter(item=>item?.mode==='shared' && (targetMapping || item.sharedKey!==originalFirst.sharedKey) && item.source===desired.source && item.ref===desired.ref && same(item.cli,desired.cli));
@@ -1994,10 +2152,10 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
           }
           reuseShared=true;
         }
-        if (!reuseShared && first?.sharedKey && (unselected || foreign)) {
+        if (!reuseShared && first?.sharedKey && (unselected || foreign || first.commit!==targetMapping.commit)) {
           const updated={...first,ref:targetMapping.ref,cli:{name:targetMapping.bin,version:targetMapping.version}};
           splitShared=groupKey(name,updated)===first.sharedKey;
-          if (!splitShared) forkDirectory=await allocateSharedDirectory(root,planning,name);
+          if (!splitShared) forkDirectory=await allocateSharedDirectory(root,planning,name,targetMapping.ref,targetMapping.commit,true);
         }
         if (!splitShared && !reuseShared) bindLinkedVersion(planning,name,selected,targetMapping,forkDirectory);
       }
@@ -2010,8 +2168,8 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
         if (!remote || (targetMapping && staged.commit!==targetMapping.commit)) throw Error('目标 skill 提交已变化或不存在');
         if (sameSkillContent(remote,oldGroup.baseline) && staged.commit===oldGroup.commit) splitShared=false;
         if (splitShared) {
-          forkDirectory=await allocateSharedDirectory(root,planning,name);
           const variant=sha(Buffer.from(JSON.stringify([staged.commit,remote])));
+          forkDirectory=await allocateSharedDirectory(root,planning,name,targetMapping?.ref ?? originalFirst.ref,staged.commit ?? sha(Buffer.from(JSON.stringify(remote))),true,variant);
           let nextKey:string|undefined;
           for (const agent of selected) {
             const entry=getEntry(planning,agent,name);
@@ -2022,7 +2180,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
             nextKey=entry.sharedKey;
           }
           if (!nextKey || planning.groups[nextKey]) throw Error('目标共享版本已存在，请先核对其内容');
-          planning.groups[nextKey]={...oldGroup,directory:forkDirectory};
+          planning.groups[nextKey]={...oldGroup,directory:forkDirectory,sequence:undefined};
         }
       }
       const getVersion=linked ? async (bin:string)=>{
@@ -2030,6 +2188,22 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
         return linked.release.version;
       } : opts.getVersion;
       const next=structuredClone(planning);
+      const keepCopyVersion=async(entry:SkillEntry,content:Snapshot,stage:string,commit:string|null|undefined,preserve=false,backedUp=false)=>{
+        next.groups??={};
+        const key=sha(Buffer.from(JSON.stringify(['copy-version',name,entry.source,entry.ref,commit,content])));
+        let group=next.groups[key];
+        if(!group) {
+          const identity=commit ?? sha(Buffer.from(JSON.stringify(content)));
+          const directory=await allocateSharedDirectory(root,next,name,entry.ref,identity,true,key);
+          const sequence=Math.max(0,...Object.values(next.groups).map(item=>Number.isSafeInteger(item.sequence)?item.sequence!:0))+1;
+          group={directory,baseline:content,commit:commit??null,skill:name,sequence,...(preserve?{preserve:true}:{})};next.groups[key]=group;
+        }
+        if(preserve)group.preserve=true;
+        const location=path.join(root,'skill-manager','store',group.directory),existing=await observe(location);
+        if(existing.kind==='missing')await schedule(location,{kind:'directory',content,stage});
+        else if(existing.kind!=='directory' || !same(existing.content,content))throw Error('独立副本版本内容不一致: '+location);
+        if(backedUp)copyHistoryKeys.push(key);
+      };
       for (const agent of selected) {
         const entry=getEntry(planning,agent,name);
         if (!entry) throw Error(agent+' 尚未登记来源');
@@ -2062,7 +2236,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
           await ensureNoCollision(root,original,agent,name,previous);
           const oldCanonical=await sharedLocation(root,name,previous),oldGroup=original.groups?.[previous.sharedKey];
           const oldStore=await observe(oldCanonical),oldTarget=await inspectTarget(root,name,previous,dest);
-          if(!oldGroup || oldStore.kind!=='directory' || !sameSkillContent(oldStore.content,oldGroup.baseline))throw Error('共享内容缺失或有本地修改，拒绝覆盖');
+          if(!oldGroup || oldStore.kind!=='directory' || (!sameSkillContent(oldStore.content,oldGroup.baseline) && !opts.replaceLocal))throw Error('共享内容缺失或有本地修改，拒绝覆盖');
           const peers=await sameDestinationPeers(root,original,agent,name);
           if(peers.some(peer=>getEntry(original,peer,name) && !selected.includes(peer)))throw Error('未选中的 Agent 使用相同目标目录，不能独立更新');
           const staged=await fetch(entry,name,stageDirectory),remote=await snapshot(staged.dir);
@@ -2133,9 +2307,18 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
           await schedule(canonical,installed);
           if (before.kind !== 'link') await schedule(dest,{kind:'link',target:canonical});
         } else {
+          if(action==='update' && before.kind==='directory') {
+            const previous=getEntry(original,agent,name);
+            if(previous)await keepCopyVersion(previous,before.content,dest,previous.commit,Boolean(previous.localChanges || !same(before.content,previous.baseline)),true);
+            await keepCopyVersion(entry,remote,staged.dir,staged.commit);
+          }
           await schedule(dest,installed);
         }
       }
+      let retention:RetentionPlan|undefined;
+      let pendingBackup:string|undefined;
+      const associatedVersions=[...versionKeys(original,[name],selected),...copyHistoryKeys];
+      if(action==='install' && !associatedVersions.length)associatedVersions.push(...versionKeys(next,[name],selected));
       const verifyObserved=async () => {
         if(currentMapping) await verifyCli({source:currentMapping.source,ref:currentMapping.ref,cli:{name:currentMapping.bin,version:currentMapping.version},baseline:null},opts.getVersion);
         for (const {dest,state} of seen.values()) if (!matchingPathState(await pathState(dest),state)) throw Error('操作期间目标发生变化: '+dest);
@@ -2145,6 +2328,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
         }
         for (const agent of affected) if (!selected.includes(agent)) await protectExternal(root,original,agent,name);
         if (!same(await readManifest(root),original)) throw Error('操作期间清单发生变化');
+        if(retention && action==='update' && !same(await planRetention(root,next,[name],associatedVersions,pendingBackup),retention))throw Error('过期版本或备份在预览后发生变化');
       };
       await verifyObserved();
       for(const key of cleanup.keys())if((await foreignSharedRefs(root,key)).length)retainedShared.add(key);
@@ -2152,16 +2336,30 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
         .map(([,directory])=>directory).filter(directory=>[...seen.values()].some(item=>samePhysical(item.dest,directory) && item.state.kind==='directory'));
       const operations=[...changes.values()];
       const lark=await prepareManagedLark(root,original,next,operations,action,name,opts,stageDirectory,linked);
-      const result={targets,affected:[...affected].sort(),cleanupCandidates,cliUpgrade,...(lark?{lark:lark.summary}:{}),
+      retention=action==='update' ? await planRetention(root,next,[name],associatedVersions) : {versions:[],backups:[],currentBackupExpires:false};
+      if(retention.warning)log(retention.warning);
+      for(const item of retention.versions)log('更新成功后清理过期版本: '+item.group.directory);
+      for(const item of retention.backups)log('更新成功后清理过期备份: '+item.name);
+      if(retention.currentBackupExpires)log('更新成功后本次旧版本备份也将过期清理');
+      const result={targets,affected:[...affected].sort(),cleanupCandidates,cliUpgrade,retention:{versions:retention.versions.map(item=>item.group.directory),backups:retention.backups.map(item=>item.name),currentBackupExpires:retention.currentBackupExpires,...(retention.warning?{warning:retention.warning}:{})},...(lark?{lark:lark.summary}:{}),
         changes:operations.map(({dest,before,after})=>({path:dest,from:before.kind,to:after.kind}))};
       if (!linked && !changes.size && same(next,original) && !lark) return result;
       for (const effect of operations) if (operations.some(other=>nestedPaths(other.dest,effect.dest))) throw Error('批次目标目录有嵌套关系');
       log('受影响 Agent: '+result.affected.join(', '));
       for (const directory of cleanupCandidates) log('共享内容将保留。单独使用 sm purge '+path.basename(directory)+' 预览清理。');
-      opts.review?.({name,selected,manifest:original,next,states:[...seen.values()],linked,
+      opts.review?.({name,selected,manifest:original,next,states:[...seen.values()],linked,retention,
         replaceLocal:opts.replaceLocal ?? false, effects:operations.map(effect=>({dest:effect.dest,before:effect.before,after:pathFingerprint(effect.after)})),result});
       if (!opts.apply) return result;
-      const backup=await backupState(root,original,operations.map(effect=>effect.dest),action+'-'+name,lark?.extras);
+      const localBackups:string[]=[];
+      if(forkDirectory && opts.replaceLocal)for(const agent of selected) {
+        const prior=getEntry(original,agent,name);
+        if(prior?.sharedKey) {
+          const previous=await sharedLocation(root,name,prior),group=original.groups?.[prior.sharedKey];
+          if(prior.localChanges || !group || !sameSkillContent(await snapshot(previous),group.baseline))localBackups.push(previous);
+        }
+      }
+      const backup=await backupState(root,original,[...operations.map(effect=>effect.dest),...localBackups],action+'-'+name,lark?.extras,associatedVersions);
+      pendingBackup=path.basename(backup);
       await verifyObserved();
       if (linked) {
         await applyLinkedVersion(linked,cliOps,async verify=>{
@@ -2170,8 +2368,10 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
         },verifyObserved);
       } else if (!operations.length && same(next,original) && lark) {await lark.effect.apply();}
       else await applyPathChanges(root,original,next,operations,backup,opts,currentMapping ? async()=>verifyCli({source:currentMapping.source,ref:currentMapping.ref,cli:{name:currentMapping.bin,version:currentMapping.version},baseline:null},opts.getVersion) : undefined,lark?.effect);
-      log('备份: '+backup);
-      return {...result,backup};
+      if(action==='update')await pruneAfterUpdate(root,[name],backup,retention,log);
+      else if(associatedVersions.length)try {await markVersionBackupComplete(root,backup);} catch(error) {log('保留无法标记的备份: '+errorMessage(error));}
+      const keptBackup=Boolean(await statSafe(backup));log(keptBackup?'备份: '+backup:'本次过期版本备份已清理');
+      return {...result,backup,...(!keptBackup?{backupExpired:true}:{})};
     } finally { await fs.rm(stageDirectory,{recursive:true,force:true}).catch(error=>log('暂存目录清理失败: '+errorMessage(error))); }
   };
   return opts.apply ? withLock(root,run) : run();

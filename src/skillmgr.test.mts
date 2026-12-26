@@ -1,5 +1,5 @@
 import { adopt, applyInteractive, bindRemote, declareLocal, manageBatch, mapCli, remove as removeSkill, saveManifest, share, syncCliGroup, syncLarkState, observeLarkCli, linkedCliVersion } from './skillmgr.mjs';
-import { exportBackup } from './backups.mjs';
+import { exportBackup, createBackup, removeBackup, markVersionBackupComplete } from './backups.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -357,12 +357,15 @@ test('shared storage uses readable names and separates same-name sources', async
   const {root,source,fetch,dest}=await fixture(t);
   await register(root,'codex','demo','source-one',{},fetch);
   await register(root,'claude','demo','source-two',{},fetch);
+  await register(root,'dsh','demo','source-three',{},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   await update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true});
+  await update(root,'dsh','demo',{fetch,apply:true,confirm:async()=>true});
   const first=await fs.realpath(dest('codex')), second=await fs.realpath(dest('claude'));
   assert.equal(path.basename(first),'demo');
-  assert.equal(path.basename(second),'demo-2');
+  assert.equal(path.basename(second),'demo-abc');
   assert.notEqual(first,second);
+  assert.match(path.basename(await fs.realpath(dest('dsh'))),/^demo-abc-[a-f0-9]{8}$/);
   await fs.writeFile(path.join(source,'SKILL.md'),'only first group updates');
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version one/);
@@ -375,7 +378,7 @@ test('unmanaged and case-insensitive directory collisions are never taken over',
   await fs.writeFile(path.join(store,'DEMO','keep.txt'),'user data');
   await register(root,'codex','demo','source-one',{},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
-  assert.equal(path.basename(await fs.realpath(dest('codex'))),'demo-2');
+  assert.equal(path.basename(await fs.realpath(dest('codex'))),'demo-abc');
   assert.equal(await fs.readFile(path.join(store,'DEMO','keep.txt'),'utf8'),'user data');
 });
 
@@ -397,7 +400,7 @@ test('same skill and source with different refs use independent readable stores'
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   await update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true});
   assert.equal(path.basename(await fs.realpath(dest('codex'))),'demo');
-  assert.equal(path.basename(await fs.realpath(dest('claude'))),'demo-2');
+  assert.equal(path.basename(await fs.realpath(dest('claude'))),'demo-abc');
   await fs.writeFile(path.join(source,'SKILL.md'),'new v1 content');
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version one/);
@@ -939,6 +942,217 @@ test('externally upgraded CLI syncs all selected shared skill references safely'
   assert.equal(writes,0);
 });
 
+test('shared updates retain two versions and prune expired unreferenced versions',async t=>{
+  const {root,source,dest,base}=await fixture(t);
+  let number=1,dir=source;
+  const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
+  const opts={fetch,apply:true,details:false,log:()=>{}};
+  await register(root,'codex','demo','fake',{mode:'shared',log:()=>{}},fetch);
+  await update(root,'codex','demo',{...opts,confirm:async()=>true});
+  const versions=[await fs.realpath(dest('codex'))];
+  let firstBackup='',secondBackup='';
+  for(number=2;number<=4;number++) {
+    dir=path.join(base,'version-'+number);await fs.cp(source,dir,{recursive:true});
+    await fs.appendFile(path.join(dir,'SKILL.md'),' version '+number);
+    const preview=await manageBatch(root,'update','demo',['codex'],{...opts,apply:false});
+    if(number===3){assert.ok(preview.retention.versions.includes(path.basename(versions[0])));assert.ok(preview.retention.backups.includes(path.basename(firstBackup)));}
+    if(number===4){
+      assert.ok(preview.retention.backups.includes(path.basename(secondBackup)));
+      const syncFs=await import('node:fs'),index=path.join(secondBackup,'backup-index.json'),bytes=await fs.readFile(index,'utf8');
+      await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,review:()=>{
+        const changed=JSON.parse(bytes);changed.rootMtimeMs+=1;syncFs.writeFileSync(index,JSON.stringify(changed));
+      }}),/备份在预览后发生变化/);
+      await fs.writeFile(index,bytes);
+    }
+    const result=await manageBatch(root,'update','demo',['codex'],opts);
+    if(number===2 && 'backup' in result)firstBackup=result.backup;
+    if(number===3 && 'backup' in result)secondBackup=result.backup;
+    versions.push(await fs.realpath(dest('codex')));
+  }
+  await assert.rejects(fs.lstat(versions[0]),{code:'ENOENT'});
+  await assert.rejects(fs.lstat(versions[1]),{code:'ENOENT'});
+  assert.ok((await fs.lstat(versions[2])).isDirectory());
+  assert.ok((await fs.lstat(versions[3])).isDirectory());
+  assert.ok(firstBackup);await assert.rejects(fs.lstat(firstBackup),{code:'ENOENT'});
+  assert.ok(secondBackup);await assert.rejects(fs.lstat(secondBackup),{code:'ENOENT'});
+});
+
+test('retention never deletes modified old shared content',async t=>{
+  const {root,source,dest,base}=await fixture(t);
+  let number=1,dir=source;
+  const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
+  const opts={fetch,apply:true,details:false,log:()=>{}};
+  await register(root,'codex','demo','fake',{mode:'shared',log:()=>{}},fetch);
+  await update(root,'codex','demo',{...opts,confirm:async()=>true});
+  const old=await fs.realpath(dest('codex'));
+  for(number=2;number<=3;number++) {
+    dir=path.join(base,'modified-version-'+number);await fs.cp(source,dir,{recursive:true});
+    await fs.appendFile(path.join(dir,'SKILL.md'),' version '+number);
+    if(number===3)await fs.writeFile(path.join(old,'local.txt'),'keep me');
+    await manageBatch(root,'update','demo',['codex'],opts);
+  }
+  assert.equal(await fs.readFile(path.join(old,'local.txt'),'utf8'),'keep me');
+});
+
+test('retention preserves old versions with unverifiable empty directories',async t=>{
+  const {root,source,dest,base}=await fixture(t);
+  let number=1,dir=source;
+  const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
+  const opts={fetch,apply:true,details:false,log:()=>{}};
+  await register(root,'codex','demo','fake',{mode:'shared',log:()=>{}},fetch);
+  await update(root,'codex','demo',{...opts,confirm:async()=>true});
+  const old=await fs.realpath(dest('codex'));
+  for(number=2;number<=3;number++){
+    dir=path.join(base,'empty-version-'+number);await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' version '+number);
+    if(number===3)await fs.mkdir(path.join(old,'user-empty-directory'));
+    await manageBatch(root,'update','demo',['codex'],opts);
+  }
+  assert.ok((await fs.lstat(path.join(old,'user-empty-directory'))).isDirectory());
+});
+
+test('unclassified backups protect their linked shared versions',async t=>{
+  const {root,source,dest,base}=await fixture(t);
+  let number=1,dir=source;
+  const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
+  const opts={fetch,apply:true,details:false,log:()=>{}};
+  await register(root,'codex','demo','fake',{mode:'shared',log:()=>{}},fetch);
+  await update(root,'codex','demo',{...opts,confirm:async()=>true});
+  const old=await fs.realpath(dest('codex'));
+  const backup=await createBackup(root,await readManifest(root),[dest('codex')],'unclassified');
+  for(number=2;number<=3;number++){
+    dir=path.join(base,'pinned-version-'+number);await fs.cp(source,dir,{recursive:true});
+    await fs.appendFile(path.join(dir,'SKILL.md'),' version '+number);
+    await manageBatch(root,'update','demo',['codex'],opts);
+  }
+  assert.ok((await fs.lstat(old)).isDirectory());
+  await removeBackup(root,path.basename(backup),{apply:true});
+  number=4;dir=path.join(base,'pinned-version-4');await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' version 4');
+  await manageBatch(root,'update','demo',['codex'],opts);
+  await assert.rejects(fs.lstat(old),{code:'ENOENT'});
+});
+
+test('a multi-skill backup protects every linked version until the entire backup expires',async t=>{
+  const {root,source,dest,base}=await fixture(t);
+  let number=1,dir=source;
+  const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
+  const opts={fetch,apply:true,details:false,log:()=>{}};
+  await register(root,'codex','demo','fake',{mode:'shared',log:()=>{}},fetch);
+  await update(root,'codex','demo',{...opts,confirm:async()=>true});
+  const old=await fs.realpath(dest('codex')),doc=await readManifest(root),oldKey=doc.entries.codex.demo.sharedKey!,otherKey='f'.repeat(64);
+  doc.groups![otherKey]={directory:'other-version',commit:'f'.repeat(40),baseline:null};
+  doc.entries.claude={other:{source:'fake',ref:null,cli:null,baseline:null,mode:'shared',sharedKey:otherKey,sharedDir:'other-version'}};
+  await saveManifest(root,doc);
+  const backup=await createBackup(root,doc,[dest('codex')],'multi-version',[{name:'skill-versions.json',bytes:Buffer.from(JSON.stringify([oldKey,otherKey]))}]);
+  await markVersionBackupComplete(root,backup);
+  for(number=2;number<=3;number++){
+    dir=path.join(base,'multi-version-'+number);await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' version '+number);
+    await manageBatch(root,'update','demo',['codex'],opts);
+  }
+  assert.ok((await fs.lstat(old)).isDirectory());
+  assert.ok((await fs.lstat(backup)).isDirectory());
+  const revised=await readManifest(root);delete revised.entries.claude.other;delete revised.groups![otherKey];await saveManifest(root,revised);
+  number=4;dir=path.join(base,'multi-version-4');await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' version 4');
+  const preview=await manageBatch(root,'update','demo',['codex'],{...opts,apply:false});
+  assert.ok(preview.retention.versions.includes(path.basename(old)));
+  assert.ok(preview.retention.backups.includes(path.basename(backup)));
+  await manageBatch(root,'update','demo',['codex'],opts);
+  await assert.rejects(fs.lstat(old),{code:'ENOENT'});
+  await assert.rejects(fs.lstat(backup),{code:'ENOENT'});
+});
+
+test('an update expires its own backup when its old referenced version expires',async t=>{
+  const {root,source,dest,base}=await fixture(t);
+  let number=1,dir=source;
+  const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
+  const opts={fetch,apply:true,details:false,log:()=>{}};
+  for(const agent of ['codex','claude','dsh']) {
+    await register(root,agent,'demo','fake',{mode:'shared',log:()=>{}},fetch);
+    await update(root,agent,'demo',{...opts,confirm:async()=>true});
+  }
+  const old=await fs.realpath(dest('claude'));
+  for(number=2;number<=3;number++) {
+    dir=path.join(base,'current-expiry-'+number);await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' version '+number);
+    await manageBatch(root,'update','demo',['codex'],opts);
+  }
+  number=4;dir=path.join(base,'current-expiry-4');await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' version 4');
+  const preview=await manageBatch(root,'update','demo',['claude','dsh'],{...opts,apply:false});
+  assert.equal(preview.retention.currentBackupExpires,true);
+  assert.ok(preview.retention.versions.includes(path.basename(old)));
+  const result=await manageBatch(root,'update','demo',['claude','dsh'],opts);
+  assert.equal('backupExpired' in result && result.backupExpired,true);
+  await assert.rejects(fs.lstat(old),{code:'ENOENT'});
+  assert.ok('backup' in result);
+  await assert.rejects(fs.lstat(result.backup),{code:'ENOENT'});
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version 3/);
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version 4/);
+});
+
+test('update refuses stale retention preview before changing the installed version',async t=>{
+  const {root,source,dest,base}=await fixture(t),syncFs=await import('node:fs');
+  let number=1,dir=source;
+  const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
+  const opts={fetch,apply:true,details:false,log:()=>{}};
+  await register(root,'codex','demo','fake',{mode:'shared',log:()=>{}},fetch);
+  await update(root,'codex','demo',{...opts,confirm:async()=>true});
+  const old=await fs.realpath(dest('codex'));
+  number=2;dir=path.join(base,'stale-v2');await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' v2');
+  await manageBatch(root,'update','demo',['codex'],opts);
+  number=3;dir=path.join(base,'stale-v3');await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' v3');
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,review:()=>syncFs.writeFileSync(path.join(old,'late.txt'),'do not delete')}),/预览后发生变化/);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/v2/);
+  assert.equal(await fs.readFile(path.join(old,'late.txt'),'utf8'),'do not delete');
+});
+
+test('copy-mode updates also retain two versions in the store',async t=>{
+  const {root,source,dest,base}=await fixture(t);
+  let number=1,dir=source;
+  const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
+  const opts={fetch,apply:true,details:false,log:()=>{}};
+  await register(root,'codex','demo','fake',{mode:'copy',log:()=>{}},fetch);
+  await update(root,'codex','demo',{...opts,confirm:async()=>true});
+  for(number=2;number<=3;number++){
+    dir=path.join(base,'copy-version-'+number);await fs.cp(source,dir,{recursive:true});
+    await fs.appendFile(path.join(dir,'SKILL.md'),' version '+number);
+    await manageBatch(root,'update','demo',['codex'],opts);
+  }
+  const doc=await readManifest(root),groups=Object.values(doc.groups??{}).filter(group=>group.skill==='demo');
+  assert.equal(groups.length,2);
+  for(const group of groups)assert.ok((await fs.lstat(path.join(root,'skill-manager','store',group.directory))).isDirectory());
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version 3/);
+});
+
+test('copy-mode locally modified history is retained beyond the version limit',async t=>{
+  const {root,source,dest,base}=await fixture(t);
+  let number=1,dir=source;
+  const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
+  const opts={fetch,apply:true,details:false,log:()=>{}};
+  await register(root,'codex','demo','fake',{mode:'copy',log:()=>{}},fetch);
+  await update(root,'codex','demo',{...opts,confirm:async()=>true});
+  await fs.writeFile(path.join(dest('codex'),'local.txt'),'keep local edit');
+  for(number=2;number<=4;number++){
+    dir=path.join(base,'copy-preserve-'+number);await fs.cp(source,dir,{recursive:true});
+    await fs.appendFile(path.join(dir,'SKILL.md'),' version '+number);
+    await manageBatch(root,'update','demo',['codex'],{...opts,replaceLocal:true});
+  }
+  const groups=Object.values((await readManifest(root)).groups??{});
+  const local=groups.find(group=>group.skill==='demo' && group.preserve);
+  assert.ok(local);
+  assert.equal(await fs.readFile(path.join(root,'skill-manager','store',local.directory,'local.txt'),'utf8'),'keep local edit');
+});
+
+test('existing unannotated versions are ordered before newly installed versions',async t=>{
+  const {root}=await fixture(t),file=path.join(root,'skill-manager','manifest.json');
+  const initial=await readManifest(root),entry={source:'fake',ref:null,cli:null,baseline:null,mode:'shared' as const,sharedKey:'old',sharedDir:'demo-old'};
+  initial.entries.codex={demo:entry};initial.groups={old:{directory:'demo-old',commit:null,baseline:null}};
+  await saveManifest(root,initial);
+  const doc=JSON.parse(await fs.readFile(file,'utf8'));delete doc.groups.old.skill;delete doc.groups.old.sequence;
+  await fs.writeFile(file,JSON.stringify(doc));
+  const next=await readManifest(root);next.entries.codex.demo={...entry,sharedKey:'new',sharedDir:'demo-new'};
+  next.groups!.new={directory:'demo-new',commit:null,baseline:null};await saveManifest(root,next);
+  const result=await readManifest(root);
+  assert.ok(result.groups!.old.sequence! < result.groups!.new.sequence!);
+});
+
 test('selecting one agent preserves peers for an ordinary shared update', async t => {
   const {root,source,fetch,dest}=await fixture(t);
   for (const agent of ['codex','claude']) {
@@ -1076,7 +1290,8 @@ test('upstream maps require the pinned commit and preserve an unselected old CLI
   await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,withCli:true,apply:true}),/不兼容的旧 CLI 绑定/);
   const available=await manageBatch(root,'update','demo',['codex','claude'],{...opts,withCli:true,apply:false});
   assert.equal(available.cliUpgrade?.commit,commit);
-  assert.equal(available.changes.length,1);
+  assert.ok(available.changes.some(change=>change.path===dest('codex')));
+  assert.ok(available.changes.some(change=>change.path===dest('claude')));
   commit='3'.repeat(40);
   await assert.rejects(manageBatch(root,'update','demo',['codex','claude'],{...opts,withCli:true,apply:true}),/上游提交已变化/);
   assert.equal(writes,0);
@@ -1213,6 +1428,7 @@ test('explicit CLI takeover preserves local changes, shares identical copies and
   await share(root,'lark-doc',['codex','claude'],opts);
   const codex=path.join(root,'codex','skills','lark-doc');
   const claude=path.join(root,'claude','skills','lark-doc');
+  const oldShared=await fs.realpath(codex);
   assert.equal(await fs.realpath(codex),await fs.realpath(claude));
   assert.deepEqual(await snapshot(await fs.realpath(codex)),before);
   await assert.rejects(update(root,'codex','lark-doc',{...opts}),/本地差异尚未解决/);
@@ -1221,7 +1437,8 @@ test('explicit CLI takeover preserves local changes, shares identical copies and
   await list(root,await readManifest(root),()=>{},row=>rows.push(row));
   assert.ok(rows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='local' && row.detail?.includes('本地')));
   const preview=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,apply:false,replaceLocal:true});
-  assert.equal(preview.changes.length,1);
+  assert.ok(preview.changes.some(change=>change.path===codex));
+  assert.ok(preview.changes.some(change=>change.path===claude));
   assert.deepEqual(await snapshot(await fs.realpath(codex)),before);
   const applied=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,replaceLocal:true});
   assert.ok('backup' in applied);
@@ -1229,7 +1446,7 @@ test('explicit CLI takeover preserves local changes, shares identical copies and
   const restored=path.join(root,'restored-local');
   await exportBackup(root,path.basename(backup),restored,{apply:true});
   const records=JSON.parse(await fs.readFile(path.join(restored,'paths.json'),'utf8'));
-  const saved=records.find((item:{path:string})=>item.path.endsWith(path.join('store','lark-doc')));
+  const saved=records.find((item:{path:string})=>item.path===oldShared);
   assert.ok(saved);
   assert.deepEqual(await snapshot(path.join(restored,saved.copy)),before);
   assert.deepEqual(await snapshot(await fs.realpath(codex)),await snapshot(source));

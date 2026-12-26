@@ -29,7 +29,7 @@ export interface SkillEntry {
   historicalSource?: string;
   historicalRef?: string | null;
 }
-export interface SharedGroup { baseline: Snapshot | null; commit: string | null; directory: string }
+export interface SharedGroup { baseline: Snapshot | null; commit: string | null; directory: string; skill?:string; sequence?:number; preserve?:boolean }
 export interface CliMapping {
   name: string;
   source: string;

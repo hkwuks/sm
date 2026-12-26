@@ -55,7 +55,7 @@ On Windows, use a path such as `D:\MySkills` for `--root`. If PowerShell blocks 
                           preview → confirm → apply
 ```
 
-Configure targets with commands. The manifest and shared store live in `skill-manager/` under the state root. Shared content uses readable directories such as `store/sm`; another source or version with the same name gets a unique suffix such as `store/sm-2`. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap. Shared update reports cover registered references and may not include external links.
+Configure targets with commands. The manifest and shared store live in `skill-manager/` under the state root. Shared versions use a verified version or commit suffix, such as `store/sm-v1.2.3`. Agent targets can point to different directories; shared links and independent copies are chosen per registered skill. If multiple agents resolve to the same physical directory, sm reports that overlap. Shared update reports cover registered references and may not include external links.
 
 ```sh
 sm target codex --apply  # user default: ~/.codex/skills
@@ -72,7 +72,7 @@ New targets default to each Agent’s user directory: Codex `~/.codex/skills`, C
 
 ## Environments
 
-Each machine and operating system has its own Agent targets, installed entries and CLI bindings. A readable environment name is derived from the host and operating system (and WSL distribution when applicable); use `--env NAME` or `SKM_ENV` to choose a name explicitly, including when multiple machines have the same hostname. Sources and the local shared store are common to environments in the same state root. An Agent present in one environment is not automatically installed in another.
+Windows, WSL and Linux have separate Agent targets, installed entries and CLI bindings. The default environment is based on the operating system, not the machine or WSL distribution. Sources and the shared store are common to environments in the same state root. An Agent present in one environment is not automatically installed in another. Git synchronization is managed by the user.
 
 ```sh
 sm envs --json
@@ -83,7 +83,7 @@ sm env-import dsh --path /absolute/path --json  # preview importing an unassigne
 
 Migration keeps old entries whose paths do not match the current platform as unassigned, including their original target paths. Importing only records the chosen path and entries; it does not install skills. The full previous manifest is saved in a backup. Version 1 clients cannot use the migrated manifest. Separate repository checkouts have separate files; Git synchronization remains the user's responsibility.
 
-Shared updates protect registered environments on the same host. Unassigned legacy records do not block an update; sm warns that an old link may still see changes. To stop managing an agent, preview `sm abandon AGENT --json`. Use `--in ENVIRONMENT` for a different environment or `--in unassigned` for legacy records. sm archives the registration and turns accessible managed links into independent copies, with a backup. If a path cannot be accessed or is shared with another agent, it leaves the path alone and warns that it may still see changes. Apply the preview using the normal approval flow. Shared cleanup still protects unassigned records until they are explicitly abandoned. When a CLI upgrade needs a different skill version, sm keeps the other environment's old shared version and links the current environment to a new, readable store directory. Each environment's CLI is managed locally.
+Updates retain other environments' registered versions. For shared skills and independent copies, sm keeps the two newest tracked versions in the store and any additional referenced or modified versions; unknown historical data is retained. Update previews list version and backup cleanup candidates; changed candidates require a new preview. To use registrations from a hostname-based environment, preview and apply `sm migrate`; other environments do not block current setup, and conflicting registrations are not overwritten. Each environment's CLI is managed locally.
 
 ## Commands
 
@@ -203,7 +203,7 @@ sm backup-rm BACKUP_NAME --json
 sm backup-gc --json
 ```
 
-`backup-compact` verifies and converts legacy backup directories one by one. Export an optimized record to inspect its original files. `backup-rm` removes only the selected record; `backup-gc` separately previews and removes unreferenced content after checking all records. Apply with the usual approved command. No backup expires automatically. Interrupted operations may leave `.sm-backup-*`, `.sm-compact-*`, `.sm-old-*` or `.sm-remove-*` for inspection; do not discard them without checking.
+`backup-compact` verifies and converts legacy backup directories one by one. Export an optimized record to inspect its original files. `backup-rm` removes only the selected record; `backup-gc` separately previews and removes unreferenced content after checking all records. Update backups are associated with the versions they back up; after success, backups associated only with expired versions are removed and newly unreferenced backup objects are collected. If the current operation's backup also expires, the result reports `backupExpired`. Unclassified and unsuccessful-operation backups remain, and their linked targets are protected. Interrupted operations may leave `.sm-backup-*`, `.sm-compact-*`, `.sm-old-*`, `.sm-remove-*`, `.sm-expired-*` or `.sm-retention-*` for inspection; do not discard them without checking.
 
 ## Skills tied to a CLI
 
