@@ -298,3 +298,123 @@ export async function garbageCollectBackups(root:string,opts:ChangeOptions={}) {
   for(const item of plan.orphans){const file=path.join(objects(root),item.name);const st=await fs.lstat(file);if(st.isSymbolicLink()||!st.isFile()||hash(await fs.readFile(file))!==item.digest)throw Error('待清理内容发生变化: '+item.name);await fs.unlink(file);}
   return result;
 }
+
+export async function markVersionBackupComplete(root:string,backup:string) {
+  const dir=path.join(backups(root),backupId(path.basename(backup)));
+  await safeDir(backups(root));await safeDir(dir);
+  await fs.writeFile(path.join(dir,'.sm-committed'),'committed\n',{flag:'wx'});
+}
+export async function versionBackupAssociations(root:string) {
+  const result:Array<{name:string;fingerprint:string;keys:string[];cleanable:boolean}>=[];
+  for(const row of await listBackups(root)) {
+    if(row.format!=='deduplicated')continue;
+    const marker=await exists(path.join(backups(root),row.name,'.sm-committed'));
+    if(!marker?.isFile() || marker.isSymbolicLink())continue;
+    const index=await readIndex(path.join(backups(root),row.name));
+    const metadata=index?.files.find(file=>file.path==='skill-versions.json');
+    if(!metadata)continue;
+    const value:unknown=JSON.parse((await verifiedObject(root,metadata)).toString('utf8'));
+    if(!Array.isArray(value) || !value.length || value.some(key=>typeof key!=='string' || !/^[a-f0-9]{64}$/.test(key)))continue;
+    const cleanable=same((await fs.readdir(path.join(backups(root),row.name))).sort(),['.sm-committed',indexName].sort());
+    result.push({name:row.name,fingerprint:hash(Buffer.from(JSON.stringify(index))),keys:value as string[],cleanable});
+  }
+  return result;
+}
+export async function planVersionBackups(root:string,live:Set<string>) {
+  return (await versionBackupAssociations(root)).filter(item=>item.cleanable && item.keys.every(key=>!live.has(key))).map(({name,fingerprint})=>({name,fingerprint}));
+}
+export async function protectedBackupTargets(root:string,ignore?:string):Promise<string[]> {
+  const targets=new Set<string>();
+  for(const row of await listBackups(root)) {
+    if(row.name===ignore)continue;
+    const dir=path.join(backups(root),row.name),index=await readIndex(dir);
+    const marker=await exists(path.join(dir,'.sm-committed'));
+    const metadata=index?.files.find(file=>file.path==='skill-versions.json');
+    if(metadata && marker?.isFile() && !marker.isSymbolicLink()) {
+      const value:unknown=JSON.parse((await verifiedObject(root,metadata)).toString('utf8'));
+      if(Array.isArray(value) && value.length && value.every(key=>typeof key==='string' && /^[a-f0-9]{64}$/.test(key)))continue;
+    }
+    let bytes:Buffer;
+    if(index) {
+      const item=index.files.find(file=>file.path==='paths.json');
+      if(!item)throw Error('备份缺少路径记录: '+row.name);
+      bytes=await verifiedObject(root,item);
+    } else {
+      const file=path.join(dir,'paths.json'),stat=await exists(file);
+      if(!stat?.isFile() || stat.isSymbolicLink())throw Error('无法核实旧备份路径: '+row.name);
+      bytes=await fs.readFile(file);
+    }
+    const records:unknown=JSON.parse(bytes.toString('utf8'));
+    if(!Array.isArray(records))throw Error('备份路径记录无效: '+row.name);
+    if(!records.length) {
+      let manifestBytes:Buffer;
+      if(index) {
+        const item=index.files.find(file=>file.path==='manifest.json');
+        if(!item)throw Error('备份缺少清单记录: '+row.name);
+        manifestBytes=await verifiedObject(root,item);
+      } else {
+        const file=path.join(dir,'manifest.json'),stat=await exists(file);
+        if(!stat?.isFile() || stat.isSymbolicLink())throw Error('无法核实旧备份清单: '+row.name);
+        manifestBytes=await fs.readFile(file);
+      }
+      const manifest:unknown=JSON.parse(manifestBytes.toString('utf8'));
+      if(!manifest || typeof manifest!=='object' || Array.isArray(manifest))throw Error('备份清单无效: '+row.name);
+      const groups=(manifest as {groups?:unknown}).groups;
+      if(groups && typeof groups==='object' && !Array.isArray(groups))for(const group of Object.values(groups)) {
+        if(group && typeof group==='object' && typeof (group as {directory?:unknown}).directory==='string')targets.add((group as {directory:string}).directory.toLowerCase());
+      }
+    }
+    for(const record of records) {
+      if(!record || typeof record!=='object')throw Error('备份路径记录无效: '+row.name);
+      const item=record as {kind?:unknown;target?:unknown};
+      if(item.kind==='link') {
+        if(typeof item.target!=='string')throw Error('备份链接记录无效: '+row.name);
+        const name=item.target.split(/[\\/]+/).filter(Boolean).at(-1);
+        if(name)targets.add(name.toLowerCase());
+      }
+    }
+  }
+  return [...targets].sort();
+}
+export async function stageVersionBackups(root:string,live:Set<string>,allowed:Array<{name:string;fingerprint:string}>) {
+  const existingOrphans=new Set((await gcPlan(root)).orphans.map(item=>item.name));
+  const available=new Map((await planVersionBackups(root,live)).map(row=>[row.name,row.fingerprint]));
+  for(const row of allowed)if(available.get(row.name)!==row.fingerprint)throw Error('待清理备份或版本引用已变化: '+row.name);
+  const held:Array<{original:string;path:string;fingerprint:string}>=[];
+  const rollback=async()=>{
+    for(const item of [...held].reverse())if(await exists(item.path))await fs.rename(item.path,item.original);
+  };
+  try {
+    for(const row of allowed) {
+      await safeDir(backups(root));
+      const original=path.join(backups(root),backupId(row.name));await safeDir(original);
+      if(!same((await fs.readdir(original)).sort(),['.sm-committed',indexName].sort()))throw Error('备份含未登记文件，拒绝清理: '+row.name);
+      const marker=await exists(path.join(original,'.sm-committed'));
+      if(!marker?.isFile() || marker.isSymbolicLink())throw Error('待清理备份状态已变化: '+row.name);
+      const index=await readIndex(original);
+      if(!index || hash(Buffer.from(JSON.stringify(index)))!==row.fingerprint)throw Error('待清理备份已变化: '+row.name);
+      await verifyIndex(root,index);
+      const target=path.join(backups(root),'.sm-retention-'+uid());
+      await fs.rename(original,target);held.push({original,path:target,fingerprint:row.fingerprint});await safeDir(target);
+      const movedMarker=await exists(path.join(target,'.sm-committed'));
+      if(!movedMarker?.isFile() || movedMarker.isSymbolicLink())throw Error('清理期间备份状态已变化: '+row.name);
+    }
+  } catch(error) {await rollback();throw error;}
+  return {rollback,commit:async()=>{
+    for(const item of held) {
+      if(!same((await fs.readdir(item.path)).sort(),['.sm-committed',indexName].sort()))throw Error('清理期间备份目录发生变化: '+item.path);
+      const index=await readIndex(item.path);
+      if(!index || hash(Buffer.from(JSON.stringify(index)))!==item.fingerprint)throw Error('清理期间备份已变化: '+item.path);
+      await verifyIndex(root,index);await fs.rm(item.path,{recursive:true});
+    }
+    if(!held.length)return;
+    const plan=await gcPlan(root);
+    if(!same(await gcPlan(root),plan))throw Error('备份引用或待清理内容已变化');
+    for(const item of plan.orphans) {
+      if(existingOrphans.has(item.name))continue;
+      const file=path.join(objects(root),item.name),st=await fs.lstat(file);
+      if(st.isSymbolicLink() || !st.isFile() || hash(await fs.readFile(file))!==item.digest)throw Error('待清理内容发生变化: '+item.name);
+      await fs.unlink(file);
+    }
+  }};
+}

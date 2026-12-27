@@ -127,3 +127,19 @@
 - Goal: 修复 CLI 已更新时 skill 同步与目标版本核验逻辑
 - Task: `TaskFlowDocs/achieved/2026-12-25-cli-skill-sync/`
 - Next action: None — completed and archived.
+
+## 改进跨设备同步的环境识别、共享 skill 版本命名和保留策略
+
+- ID: TF-20261225-1a7494
+- Status: done
+- Goal: 改进跨设备同步的环境识别、共享 skill 版本命名和保留策略
+- Task: `TaskFlowDocs/achieved/2026-12-25-shared-version-retention/`
+- Next action: None — completed and archived.
+
+## 修复 PR 27 Ubuntu 环境因其他机器旧登记阻断本地配置
+
+- ID: TF-20261226-bca6df
+- Status: done
+- Goal: 修复 PR 27 Ubuntu 环境因其他机器旧登记阻断本地配置
+- Task: `TaskFlowDocs/achieved/2026-12-26-ubuntu-legacy-env/`
+- Next action: None — completed and archived.

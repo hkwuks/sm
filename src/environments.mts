@@ -1,8 +1,7 @@
-import os from 'node:os';
 import path from 'node:path';
 import type {Manifest, TargetRecord, SkillEntry, SharedGroup, CliMapping} from './types.mjs';
 
-export interface EnvironmentIdentity {name:string; host:string; platform:NodeJS.Platform; distro?:string}
+export interface EnvironmentIdentity {name:string; host?:string; platform:NodeJS.Platform; distro?:string}
 export interface EnvironmentState {identity:EnvironmentIdentity; targets:Record<string,TargetRecord>; entries:Record<string,Record<string,SkillEntry>>; cliMappings?:CliMapping[]}
 export interface EnvironmentManifest {
   version:2;
@@ -13,17 +12,51 @@ export interface EnvironmentManifest {
   unassigned?:{entries:Record<string,Record<string,SkillEntry>>;targets:Record<string,TargetRecord>};
   abandoned?:Array<{environment:string;agent:string;target?:TargetRecord;entries:Record<string,SkillEntry>}>;
 }
+export function expiredSharedVersions(doc:EnvironmentManifest,skill:string):string[] {
+  const referenced=new Set<string>();
+  const directories=new Set<string>();
+  const entries=[...Object.values(doc.environments).map(env=>env.entries),...(doc.unassigned?[doc.unassigned.entries]:[])];
+  for(const agents of entries)for(const skills of Object.values(agents))for(const entry of Object.values(skills)){
+    if(entry.sharedKey)referenced.add(entry.sharedKey);
+    if(entry.sharedDir)directories.add(entry.sharedDir.toLowerCase());
+  }
+  const versions=Object.entries(doc.groups).filter(([,group])=>group.skill===skill && Number.isSafeInteger(group.sequence));
+  for(const agents of entries)for(const skills of Object.values(agents)) {
+    const entry=skills[skill];
+    if(entry && entry.mode!=='shared' && entry.baseline)for(const [key,group] of versions)
+      if(JSON.stringify(group.baseline)===JSON.stringify(entry.baseline))referenced.add(key);
+  }
+  if(new Set(versions.map(([,group])=>group.sequence)).size!==versions.length)return [];
+  versions.sort((a,b)=>b[1].sequence!-a[1].sequence!);
+  return versions.slice(2).filter(([key,group])=>!group.preserve && !referenced.has(key) && !directories.has(group.directory.toLowerCase())).map(([key])=>key);
+}
 const validName=/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const badName=new Set(['constructor','prototype','__proto__']);
 const slug=(v:string)=>v.trim().toLowerCase().replace(/[^a-z0-9._-]+/g,'-').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g,'');
 export function environmentIdentity(options:{name?:string;host?:string;platform?:NodeJS.Platform;distro?:string}={}):EnvironmentIdentity {
-  const platform=options.platform??process.platform,host=(options.host??os.hostname()).trim();
+  const platform=options.platform??process.platform;
   const distro=options.distro??(platform==='linux'?process.env.WSL_DISTRO_NAME:undefined);
-  if(!host)throw Error('无法确定主机名，请显式指定环境名称');
-  const prefix=slug(host),suffix=distro?'wsl-'+slug(distro):platform==='win32'?'windows':slug(platform);
-  const name=options.name??`${prefix}-${suffix}`;
+  const name=options.name??(distro?'wsl':platform==='win32'?'windows':slug(platform));
   if(!validName.test(name)||badName.has(name.toLowerCase()))throw Error('无效的环境名称');
-  return {name,host,platform,...(distro?{distro}:{})};
+  return {name,platform};
+}
+export function migrateSystemEnvironments(old:EnvironmentManifest):EnvironmentManifest {
+  const result=structuredClone(old), environments:Record<string,EnvironmentState>={};
+  for(const state of Object.values(old.environments)) {
+    const name=state.identity.platform==='win32'?'windows':state.identity.distro||state.identity.name==='wsl'?'wsl':state.identity.platform==='linux'?'linux':slug(state.identity.platform);
+    const dest=environments[name]??={identity:{name,platform:state.identity.platform},targets:{},entries:{},cliMappings:[]};
+    for(const [agent,target] of Object.entries(state.targets)) {
+      if(dest.targets[agent] && JSON.stringify(dest.targets[agent])!==JSON.stringify(target))throw Error(`环境迁移冲突: ${name}/${agent} 的目标不同`);
+      dest.targets[agent]=structuredClone(target);
+    }
+    for(const [agent,skills] of Object.entries(state.entries))for(const [skill,entry] of Object.entries(skills)) {
+      const entries=dest.entries[agent]??={};
+      if(entries[skill] && JSON.stringify(entries[skill])!==JSON.stringify(entry))throw Error(`环境迁移冲突: ${name}/${agent}/${skill}`);
+      entries[skill]=structuredClone(entry);
+    }
+    for(const mapping of state.cliMappings??[])if(!dest.cliMappings!.some(item=>JSON.stringify(item)===JSON.stringify(mapping)))dest.cliMappings!.push(structuredClone(mapping));
+  }
+  result.environments=environments;return result;
 }
 export function belongsToPlatform(record:TargetRecord,platform:NodeJS.Platform) {
   const values=[record.directory,record.resolved];
