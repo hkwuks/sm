@@ -5,7 +5,7 @@ A release ships previously merged work. Perform it directly in the clean base ch
 ## Prepare
 
 1. Confirm the repository, branch, and remote. Fast-forward the base to `origin/main` and verify the checkout is clean. Confirm the intended changes are merged and base CI passed.
-2. Verify the package version, lockfile, release notes, installation instructions, and known limitations. Both READMEs must describe the same behavior.
+2. Verify the package version, lockfile, release notes, installation instructions, and known limitations. Both READMEs must describe the same behavior. `CHANGELOG.md` must contain a dated section matching the exact release version and accurately summarize the user-visible changes since the previous release; move applicable Unreleased entries into that section. A version-only commit without this entry is not release-ready.
 3. Run `npm ci`, `npm run typecheck`, `npm test`, `npm run verify:package`, and `npm audit --audit-level=high`. Inspect the package file list and test the package in an isolated prefix. Resolve build, typecheck, test and pack failures before publishing. Review and disclose audit findings; the security report is informational and does not block publishing.
 4. Record the exact release commit and results. Before tagging, verify it is still the current `main` commit and that the intended version tag does not already exist locally or remotely. Never replace an existing release or tag.
 

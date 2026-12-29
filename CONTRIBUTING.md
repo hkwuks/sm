@@ -25,6 +25,8 @@ npm audit --audit-level=high
 
 Add focused tests for changed behavior, including failure and recovery paths when relevant. For install, filesystem, or packaging changes, verify the built package in an isolated directory and record the result. Build, type, test and package checks are required. The separate security audit is informational; review and report its findings and errors even though it does not block CI.
 
+For every user-visible feature, fix, behavior change, or removal, add an entry to the Unreleased section of `CHANGELOG.md` in the same pull request. Documentation-only and internal changes that do not affect users do not need an entry. Describe the user-visible effect, not merely the commit title.
+
 ## Pull requests
 
 Use a pull request for development changes. Start it as a draft until the change, checks, and applicable TaskFlow records are ready. Complete the pull request template with the problem, change, verification results, and known limitations. Review the CI results before merging.
