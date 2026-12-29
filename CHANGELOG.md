@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.0.15 — 2026-12-29
 
 - Persist the selected local environment outside the shared configuration, with per-invocation overrides and system-default fallback.
@@ -7,6 +9,14 @@
 - Preserve referenced and locally modified versions, retain two versions by default, and migrate verifiable legacy backups without losing recovery data.
 
 The repository skill is installed separately and is not included in the npm package. Real WSL host validation remains outstanding. Legacy backups that cannot be safely migrated remain in place.
+
+## 0.0.14 — 2026-12-27
+
+- Identify Windows, WSL, and Linux environments without binding registrations to individual machines.
+- Retain two skill versions by default, protect referenced or modified versions, and align operation backup retention with retained versions.
+- Preserve shared storage and agent links across versioned updates; legacy registrations remain recoverable through migration.
+
+Unclassified backups and modified or referenced versions are retained for safety and can exceed the default retention count.
 
 ## 0.0.13 — 2026-12-25
 
