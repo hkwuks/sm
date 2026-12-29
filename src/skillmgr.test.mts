@@ -1,5 +1,5 @@
-import { adopt, applyInteractive, bindRemote, declareLocal, manageBatch, mapCli, remove as removeSkill, saveManifest, share, syncCliGroup, syncLarkState, observeLarkCli, linkedCliVersion } from './skillmgr.mjs';
-import { exportBackup, createBackup, removeBackup, markVersionBackupComplete, backupExists } from './backups.mjs';
+import { adopt, applyInteractive, bindRemote, declareLocal, manageBatch, mapCli, purgeShared, remove as removeSkill, saveManifest, share, syncCliGroup, syncLarkState, observeLarkCli, linkedCliVersion } from './skillmgr.mjs';
+import { exportBackup, createBackup, listBackups, removeBackup, markVersionBackupComplete, backupExists } from './backups.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -468,6 +468,8 @@ test('last shared reference prompts independently and can preserve shared conten
   await register(root,'codex','demo','source',{},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
   assert.equal(await fs.realpath(dest('codex')),store);
+  await assert.rejects(remove(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>true}),/备份.*引用/);
+  for(const row of await listBackups(root))await removeBackup(root,row.name,{apply:true});
   await remove(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>true});
   await assert.rejects(fs.stat(store),{code:'ENOENT'});
 });
@@ -740,6 +742,8 @@ test('non-interactive CLI plans every management action without granting writes'
   await assert.rejects(call(['update','demo','--agent','codex','--root',root,'--apply']),/真实交互式终端/);
   await update(root,'codex','demo',{apply:true,fetch,confirm:async()=>true});
   await removeSkill(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>false});
+  await assert.rejects(purgeShared(root,entry.sharedDir!,{log:()=>{}}),/备份.*引用/);
+  for(const row of await listBackups(root))await removeBackup(root,row.name,{apply:true});
   assert.equal((await plan(['purge',entry.sharedDir!])).status,'preview');
   await assert.rejects(call(['purge',entry.sharedDir!,'--root',root,'--apply']),/真实交互式终端/);
   assert.equal(await fs.readFile(path.join(root,'skill-manager','store',entry.sharedDir!,'SKILL.md'),'utf8'),await fs.readFile(path.join(source,'SKILL.md'),'utf8'));
@@ -780,6 +784,8 @@ test('last shared removal and cleanup are separately approved and revalidated', 
   assert.equal(prompts,1);
   assert.equal((await readManifest(root)).entries.codex.demo,undefined);
   assert.ok(await fs.stat(store));
+  await assert.rejects(purgeShared(root,'demo',{log:()=>{}}),/备份.*引用/);
+  for(const row of await listBackups(root))await removeBackup(root,row.name,{apply:true});
   await assert.rejects(run(['purge','demo'],async()=>{
     await run(['add-source','demo',source,'--agent','claude'],async()=> 'yes');
     return 'yes';
@@ -787,8 +793,71 @@ test('last shared removal and cleanup are separately approved and revalidated', 
   assert.ok(await fs.stat(store));
   await run(['rm','demo','--agent','claude'],async()=> 'yes');
   assert.ok(await fs.stat(store));
+  await assert.rejects(purgeShared(root,'demo',{log:()=>{}}),/备份.*引用/);
+  for(const row of await listBackups(root))await removeBackup(root,row.name,{apply:true});
   await run(['purge','demo'],async()=> 'yes');
   await assert.rejects(fs.stat(store),{code:'ENOENT'});
+});
+
+test('purge keeps its backup exportable after deleting an unreferenced shared directory',async t=>{
+  const {root,fetch,base}=await fixture(t);
+  await register(root,'codex','demo','source',{},fetch);await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await removeSkill(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>false});
+  for(const row of await listBackups(root))await removeBackup(root,row.name,{apply:true});
+  await purgeShared(root,'demo',{apply:true,log:()=>{}});
+  const backup=(await listBackups(root)).find(row=>row.name.startsWith('purge-demo-'));assert.ok(backup);
+  const out=path.join(base,'purge-export');await exportBackup(root,backup.name,out,{apply:true});
+  assert.match(await fs.readFile(path.join(out,'item-1','SKILL.md'),'utf8'),/version one/);
+});
+
+test('purge refuses to delete a directory still needed by an existing backup',async t=>{
+  const {root,fetch,base}=await fixture(t);
+  await register(root,'codex','demo','source',{},fetch);await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await removeSkill(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>false});
+  const old=(await listBackups(root)).find(row=>row.name.startsWith('remove-demo-'));assert.ok(old);
+  await assert.rejects(purgeShared(root,'demo',{apply:true,log:()=>{}}),/备份.*引用|备份.*保护/);
+  const out=path.join(base,'existing-export');await exportBackup(root,old.name,out,{apply:true});
+  const paths=JSON.parse(await fs.readFile(path.join(out,'paths.json'),'utf8')) as Array<{kind:string;copy?:string}>;
+  const copy=paths.find(item=>item.kind==='directory')?.copy;assert.ok(copy);
+  assert.match(await fs.readFile(path.join(out,copy,'SKILL.md'),'utf8'),/version one/);
+});
+
+test('purge protects even an eligible version backup until the backup is removed',async t=>{
+  const {root,fetch,base}=await fixture(t);
+  await register(root,'codex','demo','source',{},fetch);await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  await removeSkill(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>false});
+  for(const row of await listBackups(root))await removeBackup(root,row.name,{apply:true});
+  const doc=await readManifest(root),key=Object.keys(doc.groups??{})[0];assert.ok(key);
+  const saved=await createBackup(root,doc,[path.join(root,'skill-manager','store','demo')],'version-demo',[
+    {name:'skill-versions.json',bytes:Buffer.from(JSON.stringify([key]))}
+  ]);
+  await markVersionBackupComplete(root,saved);
+  await assert.rejects(purgeShared(root,'demo',{apply:true,log:()=>{}}),/备份.*引用|备份.*保护/);
+  const out=path.join(base,'version-export');await exportBackup(root,saved,out,{apply:true});
+  assert.match(await fs.readFile(path.join(out,'item-1','SKILL.md'),'utf8'),/version one/);
+});
+
+test('removing a final shared directory preserves an existing backup and target',async t=>{
+  const {root,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo','source',{},fetch);await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  const store=path.join(root,'skill-manager','store','demo');
+  const saved=await createBackup(root,await readManifest(root),[store],'pinned');
+  await assert.rejects(removeSkill(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>true,log:()=>{}}),/备份.*引用|备份.*保护/);
+  assert.equal(await fs.realpath(dest('codex')),store);
+  const out=path.join(root,'pinned-export');await exportBackup(root,saved,out,{apply:true});
+  assert.match(await fs.readFile(path.join(out,'item-1','SKILL.md'),'utf8'),/version one/);
+});
+
+test('removing the final shared directory keeps the operation backup exportable',async t=>{
+  const {root,fetch,base}=await fixture(t);
+  await register(root,'codex','demo','source',{},fetch);await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
+  for(const row of await listBackups(root))await removeBackup(root,row.name,{apply:true});
+  await removeSkill(root,'codex','demo',{apply:true,confirm:async()=>true,confirmShared:async()=>true});
+  const backup=(await listBackups(root)).find(row=>row.name.startsWith('remove-demo-'));assert.ok(backup);
+  const out=path.join(base,'remove-export');await exportBackup(root,backup.name,out,{apply:true});
+  const paths=JSON.parse(await fs.readFile(path.join(out,'paths.json'),'utf8')) as Array<{kind:string;copy?:string}>;
+  const copy=paths.find(item=>item.kind==='directory')?.copy;assert.ok(copy);
+  assert.match(await fs.readFile(path.join(out,copy,'SKILL.md'),'utf8'),/version one/);
 });
 
 test('batch adoption checks the entire selection and preserves a verified historical baseline', async t => {
@@ -1657,10 +1726,14 @@ test('install reconciles Lark state in the same transaction and restores state a
   let reviewed=false;
   const noChange=await manageBatch(root,'update',name,agents,{...opts,apply:false,review:()=>{reviewed=true;}});
   assert.equal(noChange.changes.length,0);assert.equal(reviewed,true);assert.ok('lark' in noChange);assert.deepEqual(await fs.readFile(stateFile),stateBefore);
-  const manifestBefore=await fs.readFile(path.join(root,'skill-manager','manifest.json'));
+  const manifestBefore=JSON.parse(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'));
   await manageBatch(root,'update',name,agents,opts);
   assert.equal(JSON.parse(await fs.readFile(stateFile,'utf8')).version,'1.0.0');
-  assert.deepEqual(await fs.readFile(path.join(root,'skill-manager','manifest.json')),manifestBefore);
+  const manifestAfter=JSON.parse(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'));
+  const environment=Object.keys(manifestAfter.environments)[0];
+  assert.ok(manifestAfter.environments[environment].maintenance[name].maintained);
+  delete manifestBefore.environments[environment].maintenance;delete manifestAfter.environments[environment].maintenance;
+  assert.deepEqual(manifestAfter,manifestBefore);
 });
 
 test('a fresh explicitly approved Lark installation records takeover and reconciles state',async t=>{

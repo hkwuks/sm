@@ -20,7 +20,7 @@ export {observeLarkCli} from './lark-cli.mjs';
 import { captureLarkStateFile, larkStatePath, planLarkState, writeLarkStateFile, restoreLarkStateFile } from './lark-state.mjs';
 import type { CliInstallation, CliRelease, CliPackageOps } from './cli-packages.mjs';
 import { createBackup, listBackups, backupExists, exportBackup, removeBackup, garbageCollectBackups, stageVersionBackups, markVersionBackupComplete, planVersionBackups, protectedBackupTargets, versionBackupAssociations, migrateVerifiedBackups } from './backups.mjs';
-import { belongsToPlatform, environmentIdentity, migrateEnvironmentManifest, migrateSystemEnvironments, expiredSharedVersions, readLocalEnvironment, writeLocalEnvironment } from './environments.mjs';
+import { belongsToPlatform, environmentIdentity, migrateEnvironmentManifest, migrateSystemEnvironments, expiredSharedVersions, readLocalEnvironment, writeLocalEnvironment, readLocalAvailability, writeLocalAvailability, observeSkillMaintenance, maintenanceReminders } from './environments.mjs';
 import type { EnvironmentManifest } from './environments.mjs';
 
 export const agents = ['codex', 'claude', 'dsh', 'opencode'];
@@ -143,7 +143,8 @@ function prepareManifest(doc:EnvironmentManifest,data:Manifest) {
   const {identity}=selectedEnvironment(doc);
   if(data.revision!==undefined && data.revision!==foreignRevision(doc,identity.name))throw Error('其他环境的清单在操作期间发生变化');
   const previousEntries=Object.values(doc.environments).map(env=>env.entries);
-  doc.environments[identity.name]={identity,targets:structuredClone(data.targets??{}),entries:structuredClone(data.entries),...(data.cliMappings?{cliMappings:structuredClone(data.cliMappings)}:{})};
+  const maintenance=doc.environments[identity.name]?.maintenance;
+  doc.environments[identity.name]={identity,targets:structuredClone(data.targets??{}),entries:structuredClone(data.entries),...(data.cliMappings?{cliMappings:structuredClone(data.cliMappings)}:{}),...(maintenance?{maintenance:structuredClone(maintenance)}:{})};
   const previousGroups=doc.groups;doc.groups=structuredClone(data.groups??{});
   let sequence=Math.max(0,...Object.values(doc.groups).map(group=>Number.isSafeInteger(group.sequence) && group.sequence!>0 ? group.sequence! : 0));
   const ambiguousGroups=new Set<string>();
@@ -234,10 +235,40 @@ export async function importEnvironmentAgent(root:string,agent:string,directory:
   return opts.apply?withLock(root,run):run();
 }
 export async function environmentInventory(root:string) {
-  const {value}=await rawManifest(root),active=activeEnvironment();
-  if(value===null)return {active,environments:[],unassigned:[],abandoned:[]};
+  const {value}=await rawManifest(root),active=activeEnvironment(),local=await readLocalAvailability(root);
+  if(value===null)return {active,local,environments:[],unassigned:[],abandoned:[],reminders:[]};
   const doc=environmentDocument(value);selectedEnvironment(doc);
-  return {active,environments:Object.values(doc.environments).map(env=>({identity:env.identity,agents:Object.keys(env.entries).sort(),targets:Object.keys(env.targets).sort()})),unassigned:Object.keys(doc.unassigned?.entries??{}).sort(),abandoned:(doc.abandoned??[]).map(({environment,agent})=>({environment,agent}))};
+  let reminders:ReturnType<typeof maintenanceReminders>=[],reminderWarning:string|undefined;
+  try {reminders=maintenanceReminders(doc,new Date().toISOString());}catch(error){reminderWarning='无法检查维护提醒: '+errorMessage(error);}
+  return {active,local,environments:Object.values(doc.environments).map(env=>({identity:env.identity,agents:Object.keys(env.entries).sort(),targets:Object.keys(env.targets).sort()})),unassigned:Object.keys(doc.unassigned?.entries??{}).sort(),abandoned:(doc.abandoned??[]).map(({environment,agent})=>({environment,agent})),reminders,...(reminderWarning?{reminderWarning}:{})};
+}
+async function recordSkillMaintenance(root:string,names:string[]) {
+  const current=await rawManifest(root);if(current.value===null)throw Error('清单不存在');
+  const doc=environmentDocument(current.value),before=JSON.stringify(doc);
+  observeSkillMaintenance(doc,names,activeEnvironment().name,new Date().toISOString());
+  if(JSON.stringify(doc)!==before)await writeRawManifest(root,doc,current.revision);
+}
+async function initializeMaintenanceObservations(root:string) {
+  const needed=(doc:EnvironmentManifest)=>Object.values(doc.environments).some(state=>Object.values(state.entries).some(skills=>Object.keys(skills).some(name=>!Object.hasOwn(state.maintenance??{},name))));
+  const first=await rawManifest(root);if(first.value===null || !needed(environmentDocument(first.value)))return false;
+  return withLock(root,async()=>{
+    const current=await rawManifest(root);if(current.value===null)return false;
+    const doc=environmentDocument(current.value);if(!needed(doc))return false;
+    const names=[...new Set(Object.values(doc.environments).flatMap(state=>Object.values(state.entries).flatMap(skills=>Object.keys(skills))))];
+    observeSkillMaintenance(doc,names,'',new Date().toISOString());
+    await writeRawManifest(root,doc,current.revision);return true;
+  });
+}
+async function logMaintenanceReminders(root:string,names:string[],log:Log) {
+  try {
+    const current=await rawManifest(root);if(current.value===null)return;
+    for(const item of maintenanceReminders(environmentDocument(current.value),new Date().toISOString()))
+      if(names.includes(item.skill))log(`维护提醒: ${item.environment}/${item.skill} 已超过三个月未维护（${item.since}）；保留其版本和绑定。`);
+  } catch(error) {log('无法检查维护提醒: '+errorMessage(error));}
+}
+async function finishSkillMaintenance(root:string,names:string[],log:Log) {
+  try {await recordSkillMaintenance(root,names);return undefined;}
+  catch(error) {const warning='操作已完成，但维护时间未记录: '+errorMessage(error);log(warning);return warning;}
 }
 
 // Stop managing one agent without deleting its installed skills. Accessible
@@ -523,6 +554,9 @@ function safeSharedName(name: string) {
 }
 function validSharedDirectory(name: unknown): name is string {
   return typeof name === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name) && !name.endsWith('.') && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name);
+}
+function requireGroupDirectory(group:{directory:string}|undefined,directory:string|undefined) {
+  if(!group || !validSharedDirectory(group.directory) || !validSharedDirectory(directory) || !samePhysical(group.directory,directory))throw Error('共享组与目录登记不一致');
 }
 async function allocateSharedDirectory(root: string, data: Manifest, name: string, ref?:string|null, commit?:string|null, versioned=false, identity?:string) {
   const store = path.join(root, 'skill-manager', 'store');
@@ -865,10 +899,14 @@ export interface ManagementOptions extends ChangeOptions {
   fetch?: FetchSkill;
 }
 
-async function backupState(root: string, data: Manifest, paths: string[], label: string, extras:Array<{name:string;bytes:Buffer}>=[], versionKeys:string[]=[]) {
+async function backupState(root: string, data: Manifest, paths: string[], label: string, extras:Array<{name:string;bytes:Buffer}>=[], versionKeys:string[]=[], excludedStoreDirectories:string[]=[]) {
   const raw=await rawManifest(root);
   const metadata=versionKeys.length?[{name:'skill-versions.json',bytes:Buffer.from(JSON.stringify([...new Set(versionKeys)]))}]:[];
-  return createBackup(root,(raw.value??data) as Manifest,paths,label,[...extras,...metadata]);
+  return createBackup(root,(raw.value??data) as Manifest,paths,label,[...extras,...metadata],excludedStoreDirectories);
+}
+
+async function assertNoBackupReferences(root:string,directory:string,ignore?:string) {
+  if((await protectedBackupTargets(root,ignore,true)).includes(directory.toLowerCase()))throw Error('备份仍引用该共享目录，不能清理: '+directory);
 }
 
 async function discardHeld(held: string, kind: 'link'|'directory', content: Snapshot | null, linkTarget: string | null, log: Log = output) {
@@ -935,6 +973,7 @@ export async function declareLocal(root:string,name:string,input:string[],opts:C
       if(!(await statSafe(path.join(dest,'SKILL.md')))?.isFile())throw Error(agent+' 的 skill 缺少 SKILL.md');
       if(entry?.mode==='shared'){
         if(!entry.sharedKey || !doc.groups[entry.sharedKey])throw Error('共享记录缺失');
+        requireGroupDirectory(doc.groups[entry.sharedKey],entry.sharedDir);
         keys.add(entry.sharedKey);
       }
       targets.push({agent,dest,content:before.content,...(entry?.sharedKey?{sharedKey:entry.sharedKey}:{})});
@@ -952,19 +991,69 @@ export async function declareLocal(root:string,name:string,input:string[],opts:C
       entry.historicalSource=entry.source;entry.historicalRef=entry.ref;entry.source=null;entry.ref=null;
       delete entry.localChanges;delete entry.upstreamBaseline;changed=true;
     };
-    for(const [environment,env] of Object.entries(doc.environments))for(const [agent,entries] of Object.entries(env.entries)){
-      const entry=entries[name];if(!entry)continue;
-      if(entry.sharedKey && keys.has(entry.sharedKey) && groupKey(name,entry)!==entry.sharedKey)throw Error('共享引用的来源记录不一致');
-      if((environment===identity.name && selected.includes(agent)) || (entry.sharedKey && keys.has(entry.sharedKey)))convert(environment,agent,entry);
-    }
-    for(const [agent,entries] of Object.entries(doc.unassigned?.entries??{})){
-      const entry=entries[name];if(entry?.sharedKey && keys.has(entry.sharedKey)){if(groupKey(name,entry)!==entry.sharedKey)throw Error('待归属共享引用的来源记录不一致');convert('unassigned',agent,entry);}
+    for(const agent of selected){
+      const entry=state.entries[agent]?.[name];if(!entry)continue;
+      if(entry.sharedKey && groupKey(name,entry)!==entry.sharedKey)throw Error('共享引用的来源记录不一致');
+      convert(identity.name,agent,entry);
     }
     if(targets.some(target=>!getEntry(view,target.agent,name)))changed=true;
     affected.sort((a,b)=>a.environment.localeCompare(b.environment)||a.agent.localeCompare(b.agent));
     const result={name,affected,targets:targets.map(({agent,dest})=>({agent,path:dest}))};
     for(const item of affected)log('声明本地: '+item.environment+'/'+item.agent+'/'+name);
-    if(!changed){log('已声明为本地 skill。');return result;}
+    const outside=Object.entries(doc.environments).some(([environment,env])=>Object.entries(env.entries).some(([agent,entries])=>{
+      const entry=entries[name];return Boolean(entry?.sharedKey && keys.has(entry.sharedKey) && (environment!==identity.name || !selected.includes(agent)));
+    })) || Object.values(doc.unassigned?.entries??{}).some(entries=>Boolean(entries[name]?.sharedKey && keys.has(entries[name].sharedKey!)));
+    if(!changed&&!outside){log('已声明为本地 skill。');return result;}
+    if(outside){
+      const next=structuredClone(view),effects=new Map<string,PathChange>(),forks=new Map<string,{key:string;directory:string}>();next.groups??={};
+      for(const target of targets){
+        const entry=structuredClone(state.entries[target.agent][name]),old=entry.sharedKey;
+        if(old){
+          for(const peer of await sameDestinationPeers(root,view,target.agent,name))if(getEntry(view,peer,name) && !selected.includes(peer))throw Error('同一目标还由未选中的 Agent 使用: '+peer);
+          let fork=forks.get(old);entry.sharedVariant=sha(Buffer.from(JSON.stringify(['local',old,target.content])));
+          if(fork && !same(next.groups[fork.key]?.baseline,target.content))throw Error('共享组中的内容不一致');
+          if(!fork){
+            const group=next.groups[old];if(!group)throw Error('共享记录缺失');
+            const key=groupKey(name,entry),existing=next.groups[key];
+            if(existing){
+              const location=path.join(root,'skill-manager','store',existing.directory);
+              if(!same(existing.baseline,target.content) || !same(await snapshot(location),target.content))throw Error('现有本地版本内容不一致');
+              existing.preserve=true;fork={key,directory:existing.directory};
+            }else{
+              const directory=await allocateSharedDirectory(root,next,name,entry.historicalRef,entry.commit??sha(Buffer.from(JSON.stringify(target.content))),true,key);
+              const location=path.join(root,'skill-manager','store',directory),before=await pathState(location);
+              if(before.kind!=='missing')throw Error('本地版本目录已存在');
+              const source=await sharedLocation(root,name,getEntry(view,target.agent,name)!);
+              effects.set(physicalKey(location),{dest:location,before,after:{kind:'directory',content:target.content,stage:source}});
+              next.groups[key]={...group,directory,baseline:target.content,preserve:true,sequence:undefined};fork={key,directory};
+            }
+            forks.set(old,fork);
+          }
+          entry.sharedKey=fork.key;entry.sharedDir=fork.directory;entry.baseline=target.content;
+          const before=await pathState(target.dest),after:PlannedPath={kind:'link',target:path.join(root,'skill-manager','store',fork.directory)};
+          const prior=effects.get(physicalKey(target.dest));if(prior && !same(prior.after,after))throw Error('所选 Agent 的共享目标冲突');
+          effects.set(physicalKey(target.dest),{dest:target.dest,before,after});
+        }
+        next.entries[target.agent]??={};next.entries[target.agent][name]=entry;
+      }
+      const operations=[...effects.values()];
+      const forkResult={...result,changes:operations.map(item=>item.dest)};
+      for(const fork of forks.values())log('所选 Agent 的独立本地版本: '+path.join(root,'skill-manager','store',fork.directory));
+      opts.review?.({action:'local',name,revision:current.revision,targets,affected,operations:operations.map(item=>({dest:item.dest,before:item.before,after:pathFingerprint(item.after)}))});
+      if(!opts.apply)return forkResult;
+      const backup=await backupState(root,view,targets.flatMap(target=>[target.dest,...(target.sharedKey?[path.join(root,'skill-manager','store',doc.groups[target.sharedKey].directory)]:[])]),'local-'+name,[],[...keys]);
+      if((await rawManifest(root)).revision!==current.revision)throw Error('声明期间清单发生变化；备份: '+backup);
+      for(const target of targets){
+        if(!samePhysical(path.join(await agentDirectory(root,target.agent,view),name),target.dest))throw Error('声明期间 Agent 目录发生变化；备份: '+backup);
+        for(const peer of await sameDestinationPeers(root,view,target.agent,name))if(getEntry(view,peer,name) && !selected.includes(peer))throw Error('同一目标还由未选中的 Agent 使用: '+peer);
+        const actual=await inspectTarget(root,name,getEntry(view,target.agent,name)??{source:null,ref:null,cli:null,baseline:null,mode:'copy'},target.dest);
+        if(actual.kind==='missing' || !same(actual.content,target.content))throw Error('声明期间内容发生变化；备份: '+backup);
+      }
+      await applyPathChanges(root,view,next,operations,backup,opts);
+      if(keys.size)try {await markVersionBackupComplete(root,backup);}catch(error){log('保留无法标记的备份: '+errorMessage(error));}
+      const maintenanceWarning=await finishSkillMaintenance(root,[name],log);
+      log('清单备份: '+backup);return {...forkResult,backup,...(maintenanceWarning?{maintenanceWarning}:{})};
+    }
     refreshSources(doc);
     opts.review?.({action:'local',name,revision:current.revision,targets,affected,doc});
     if(!opts.apply)return result;
@@ -978,7 +1067,8 @@ export async function declareLocal(root:string,name:string,input:string[],opts:C
     }
     await writeRawManifest(root,doc,current.revision);
     if(associatedVersions.length)try {await markVersionBackupComplete(root,backup);} catch(error) {log('保留无法标记的备份: '+errorMessage(error));}
-    log('清单备份: '+backup);return {...result,backup};
+    const maintenanceWarning=await finishSkillMaintenance(root,[name],log);
+    log('清单备份: '+backup);return {...result,backup,...(maintenanceWarning?{maintenanceWarning}:{})};
   };
   return opts.apply ? withLock(root,run) : run();
 }
@@ -1011,6 +1101,7 @@ export async function bindRemote(root:string,name:string,source:string,input:str
       let canonical:string|undefined;
       if(entry.mode==='shared'){
         if(!entry.sharedKey || !doc.groups[entry.sharedKey])throw Error('共享记录缺失');
+        requireGroupDirectory(doc.groups[entry.sharedKey],entry.sharedDir);
         canonical=await sharedLocation(root,name,entry);keys.add(entry.sharedKey);
       }
       targets.push({agent,dest,entry,content:before.content,canonical});
@@ -1032,6 +1123,67 @@ export async function bindRemote(root:string,name:string,source:string,input:str
       const changedTargets=targets.filter(target=>!sameSkillContent(target.content,remote));
       for(const target of changedTargets){log(target.agent+'/'+name+': '+target.dest);await showDiff(target.dest,dir,target.content,remote,opts.details!==false,log);}
       if(changedTargets.length && !opts.replaceLocal)throw new DecisionRequired('LOCAL_CHANGES','本地内容与远程不同，请选择同步远程或继续保留本地');
+      const outside=Object.entries(doc.environments).some(([environment,env])=>Object.entries(env.entries).some(([agent,entries])=>{
+        const entry=entries[name];return Boolean(entry?.sharedKey && keys.has(entry.sharedKey) && (environment!==identity.name || !selected.includes(agent)));
+      })) || Object.values(doc.unassigned?.entries??{}).some(entries=>Boolean(entries[name]?.sharedKey && keys.has(entries[name].sharedKey!)));
+      if(outside) {
+        const next=structuredClone(view),effects=new Map<string,PathChange>(),forks=new Map<string,{key:string;directory:string}>();
+        next.groups??={};
+        for(const target of targets){
+          for(const peer of await sameDestinationPeers(root,view,target.agent,name))if(getEntry(view,peer,name) && !selected.includes(peer))throw Error('同一目标还由未选中的 Agent 使用: '+peer);
+          const entry=structuredClone(target.entry),old=entry.sharedKey;
+          if(old && groupKey(name,entry)!==old)throw Error('共享引用的来源记录不一致');
+          entry.source=source;entry.ref=ref??null;entry.cli=cli;entry.baseline=remote;entry.commit=commit;
+          delete entry.localChanges;delete entry.upstreamBaseline;
+          if(old){
+            let fork=forks.get(old);
+            if(!fork){
+              const group=next.groups[old];if(!group)throw Error('共享记录缺失');
+              entry.sharedVariant=sha(Buffer.from(JSON.stringify(['bind',old,source,ref??null,cli,commit,remote])));
+              const key=groupKey(name,entry),existing=next.groups[key];
+              if(existing){
+                const location=path.join(root,'skill-manager','store',existing.directory);
+                if(!sameSkillContent(existing.baseline,remote) || !same(await snapshot(location),remote))throw Error('现有共享版本与绑定内容不一致');
+                fork={key,directory:existing.directory};
+              }else{
+                const directory=await allocateSharedDirectory(root,next,name,ref,commit??sha(Buffer.from(JSON.stringify(remote))),true,key);
+                const location=path.join(root,'skill-manager','store',directory),before=await pathState(location);
+                if(before.kind!=='missing')throw Error('绑定版本目录已存在');
+                effects.set(physicalKey(location),{dest:location,before,after:{kind:'directory',content:remote,stage:dir}});
+                next.groups[key]={...group,directory,baseline:remote,commit,sequence:undefined};fork={key,directory};
+              }
+              forks.set(old,fork);
+            }else entry.sharedVariant=sha(Buffer.from(JSON.stringify(['bind',old,source,ref??null,cli,commit,remote])));
+            entry.sharedKey=fork.key;entry.sharedDir=fork.directory;
+            const before=await pathState(target.dest),after:PlannedPath={kind:'link',target:path.join(root,'skill-manager','store',fork.directory)};
+            const prior=effects.get(physicalKey(target.dest));if(prior && !same(prior.after,after))throw Error('所选 Agent 的共享目标冲突');
+            effects.set(physicalKey(target.dest),{dest:target.dest,before,after});
+          }else if(!sameSkillContent(target.content,remote)){
+            const before=await pathState(target.dest);effects.set(physicalKey(target.dest),{dest:target.dest,before,after:{kind:'directory',content:remote,stage:dir}});
+          }
+          next.entries[target.agent]??={};next.entries[target.agent][name]=entry;
+        }
+        const operations=[...effects.values()],affected=selected.map(agent=>({environment:identity.name,agent}));
+        const result={name,source,ref:ref??null,affected,changes:operations.map(item=>item.dest)};
+        opts.review?.({action:'bind',name,source,revision:current.revision,targets,affected,remote,commit,operations:operations.map(item=>({dest:item.dest,before:item.before,after:pathFingerprint(item.after)})),result});
+        if(!opts.apply)return result;
+        const backup=await backupState(root,view,targets.flatMap(target=>[target.dest,...(target.canonical?[target.canonical]:[])]),'bind-'+name,[],[...keys]);
+        if((await rawManifest(root)).revision!==current.revision || !same(await snapshot(dir),remote))throw Error('绑定期间清单或来源发生变化；备份: '+backup);
+        for(const target of targets){
+          if(!samePhysical(path.join(await agentDirectory(root,target.agent,view),name),target.dest))throw Error('Agent 目录发生变化');
+          for(const peer of await sameDestinationPeers(root,view,target.agent,name))if(getEntry(view,peer,name) && !selected.includes(peer))throw Error('同一目标还由未选中的 Agent 使用: '+peer);
+          const actual=await inspectTarget(root,name,target.entry,target.dest);if(actual.kind==='missing' || !same(actual.content,target.content))throw Error('绑定期间内容发生变化');
+        }
+        const save=opts.save??writeRawManifest;
+        await applyPathChanges(root,view,next,operations,backup,{...opts,save:async(r,data)=>{
+          const latest=await rawManifest(r);if(latest.revision!==current.revision || latest.value===null)throw Error('绑定期间清单发生变化');
+          const prepared=prepareManifest(environmentDocument(latest.value),data);data.groups=structuredClone(prepared.groups);
+          await save(r,prepared,latest.revision);
+        }});
+        if(keys.size)try {await markVersionBackupComplete(root,backup);}catch(error){log('保留无法标记的备份: '+errorMessage(error));}
+        const maintenanceWarning=await finishSkillMaintenance(root,[name],log);
+        log('备份: '+backup);return {...result,backup,...(maintenanceWarning?{maintenanceWarning}:{})};
+      }
       doc.environments[identity.name]=state;
       for(const target of targets){state.entries[target.agent] ??= {};if(!state.entries[target.agent][name])state.entries[target.agent][name]=target.entry;}
       const affected:Array<{environment:string;agent:string}>=[],remap=new Map<string,string>();
@@ -1108,7 +1260,8 @@ export async function bindRemote(root:string,name:string,source:string,input:str
         throw Error('绑定失败；备份: '+backup+'；'+errorMessage(error)+(failures.length?'；恢复失败: '+failures.join('; '):''));
       }
       for(const item of changed)await discardHeld(item.held,'directory',item.before,null,log);
-      log('备份: '+backup);return {...result,backup};
+      const maintenanceWarning=await finishSkillMaintenance(root,[name],log);
+      log('备份: '+backup);return {...result,backup,...(maintenanceWarning?{maintenanceWarning}:{})};
     },opts.fetch);
   };
   return opts.apply ? withLock(root,run) : run();
@@ -1872,6 +2025,7 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
       await verify();
       const lark=await prepareLinkedLark(root,original,loaded,names,next,installation,opts,temp);
       retention=await planRetention(root,next,names,associatedVersions);
+      await logMaintenanceReminders(root,names,log);
       if(retention.warning)log(retention.warning);
       for(const item of retention.versions)log('更新成功后清理过期版本: '+item.group.directory);
       for(const item of retention.backups)log('更新成功后清理过期备份: '+item.name);
@@ -1894,8 +2048,9 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
         await applyLinkedVersion(linked,ops,async verifyCliVersion=>{await verify();await applyPathChanges(root,original,next,operations,backup,opts,verifyCliVersion,lark?.effect);},verify);
       }
       await pruneAfterUpdate(root,names,backup,retention,log);
+      const maintenanceWarning=await finishSkillMaintenance(root,names,log);
       const keptBackup=await backupExists(root,path.basename(backup));log(keptBackup?'备份: '+backup:'本次过期版本备份已清理');
-      return {...result,backup,...(!keptBackup?{backupExpired:true}:{})};
+      return {...result,backup,...(maintenanceWarning?{maintenanceWarning}:{}),...(!keptBackup?{backupExpired:true}:{})};
     } finally { await fs.rm(temp,{recursive:true,force:true}); }
   };
   return opts.apply ? withLock(root,run) : run();
@@ -2337,6 +2492,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       const operations=[...changes.values()];
       const lark=await prepareManagedLark(root,original,next,operations,action,name,opts,stageDirectory,linked);
       retention=action==='update' ? await planRetention(root,next,[name],associatedVersions) : {versions:[],backups:[],currentBackupExpires:false};
+      if(action==='update')await logMaintenanceReminders(root,[name],log);
       if(retention.warning)log(retention.warning);
       for(const item of retention.versions)log('更新成功后清理过期版本: '+item.group.directory);
       for(const item of retention.backups)log('更新成功后清理过期备份: '+item.name);
@@ -2370,8 +2526,9 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       else await applyPathChanges(root,original,next,operations,backup,opts,currentMapping ? async()=>verifyCli({source:currentMapping.source,ref:currentMapping.ref,cli:{name:currentMapping.bin,version:currentMapping.version},baseline:null},opts.getVersion) : undefined,lark?.effect);
       if(action==='update')await pruneAfterUpdate(root,[name],backup,retention,log);
       else if(associatedVersions.length)try {await markVersionBackupComplete(root,backup);} catch(error) {log('保留无法标记的备份: '+errorMessage(error));}
+      const maintenanceWarning=(action==='update'||action==='install')?await finishSkillMaintenance(root,[name],log):undefined;
       const keptBackup=await backupExists(root,path.basename(backup));log(keptBackup?'备份: '+backup:'本次过期版本备份已清理');
-      return {...result,backup,...(!keptBackup?{backupExpired:true}:{})};
+      return {...result,backup,...(maintenanceWarning?{maintenanceWarning}:{}),...(!keptBackup?{backupExpired:true}:{})};
     } finally { await fs.rm(stageDirectory,{recursive:true,force:true}).catch(error=>log('暂存目录清理失败: '+errorMessage(error))); }
   };
   return opts.apply ? withLock(root,run) : run();
@@ -2424,12 +2581,14 @@ export async function remove(root: string, agent: string, name: string, opts: Ma
     if (!opts.apply) {log('仅预览；使用 --apply 并确认后执行。'); return;}
     if (!opts.review && !await (opts.confirm ?? (()=>confirmation('确认删除该 Agent 的登记和目标？输入 yes 继续: ')))()) throw Error('已取消删除');
     const deleteShared = !opts.review && lastShared && await (opts.confirmShared ?? (()=>confirmation('同时删除最后的共享内容？输入 yes 删除，其他输入保留: ')))();
-    const backup = await backupState(root,data,[dest,...(shared ? [shared] : [])],`remove-${name}`);
+    if(deleteShared && group)await assertNoBackupReferences(root,group.directory);
+    const backup = await backupState(root,data,[dest,...(shared ? [shared] : [])],`remove-${name}`,[],[],deleteShared && group?[group.directory]:[]);
     log(`备份: ${backup}`);
     await protectExternal(root,data,agent,name);
     if (JSON.stringify(await readManifest(root)) !== JSON.stringify(data) || !samePhysical(await targetPath(root,agent,name),dest)) throw Error('确认期间配置或目标变化，取消删除');
     const after = await inspectTarget(root,name,entry,dest);
     if (after.kind !== before.kind || !same(after.content,before.content) || (shared && !same(await snapshot(shared),stored)) || !same(await sameDestinationPeers(root,data,agent,name),peers)) throw Error('确认期间内容或引用变化，取消删除');
+    if(deleteShared && group)await assertNoBackupReferences(root,group.directory,backup);
     const hold = path.join(path.dirname(dest),`.sm-rm-${uid()}`), storeHold = shared ? path.join(path.dirname(shared),`.sm-rm-${uid()}`) : null;
     let targetMoved=false, storeMoved=false;
     try {
@@ -2499,14 +2658,16 @@ export async function purgeShared(root: string, directory: string, opts: ChangeO
       }
     };
     await assertNoReferences();
+    await assertNoBackupReferences(root,group.directory);
     log('清理共享目录: ' + canonical);
     log('备份目录: ' + path.join(root, 'skill-manager', 'backups'));
     log('已检查已登记和已配置的 Agent 目录；其他目录中的外部引用需自行核对。');
     opts.review?.({canonical, stored, manifest: data});
     if (!opts.apply) return;
-    const backup = await backupState(root, data, [canonical], 'purge-' + group.directory);
+    const backup = await backupState(root, data, [canonical], 'purge-' + group.directory,[],[],[group.directory]);
     log('备份: ' + backup);
     await assertNoReferences();
+    await assertNoBackupReferences(root,group.directory,backup);
     if (JSON.stringify(await readManifest(root)) !== manifest || !same(await snapshot(canonical),stored)) {
       throw Error('共享内容或登记在清理期间变化');
     }
@@ -2579,7 +2740,7 @@ export async function update(root: string, agent: string, name: string, opts: Up
       log('更新完成。');
     }, opts.fetch);
   };
-  return opts.apply ? withLock(root, action) : action();
+  return opts.apply ? withLock(root, async()=>{await action();await finishSkillMaintenance(root,[name],log);}) : action();
 }
 export async function effectiveOverlaps(root: string,data: Manifest): Promise<string[][]> {
   const items=[];
@@ -2769,7 +2930,7 @@ type Arguments = ReturnType<typeof parseCommand>;
 const aliases: Record<string,string> = {ls:'list', add:'add-source', c:'check', up:'update', rm:'remove'};
 const cliAction = (action = '') => Object.hasOwn(aliases, action) ? aliases[action] : action;
 type ChangeRun = (options: ChangeOptions) => Promise<unknown>;
-const changeActions = new Set(['sync','init','target','add-source','install','update','remove','purge','adopt','share','local','bind','map-cli','sync-cli','backup-export','backup-rm','backup-gc','backup-migrate','migrate','env-import','abandon','env-use']);
+const changeActions = new Set(['sync','init','target','add-source','install','update','remove','purge','adopt','share','local','bind','map-cli','sync-cli','backup-export','backup-rm','backup-gc','backup-migrate','migrate','env-import','abandon','env-use','env-local','env-confirm']);
 type PlanStatus = 'preview' | 'no-change' | 'blocked';
 interface Approval {
   digest: string;
@@ -2816,6 +2977,19 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
     return opts => init(values.root,process.env,{...opts,review:opts.review && (state => opts.review!({...state,action}))});
   }
   const root = values.root ? path.resolve(values.root) : await configuredRoot();
+  if(action==='env-local' && name && positionals.length===2) {
+    if(values.agent || values.path || values.scope || values.project || values.ref || values.mode || values.source || values.cli || values['cli-version'] || values.package || values.bin || values['with-cli'] || values['replace-local'] || values['preserve-local'] || values.takeover || values['baseline-ref'] || values.in || values.env)throw Error('env-local 包含不适用的参数');
+    const names=name.split(',');if(names.some(item=>!item))throw Error('本机环境名称无效');
+    for(const item of names)environmentIdentity({name:item});if(new Set(names).size!==names.length)throw Error('本机环境不能重复');
+    return async opts=>{
+      if(!values.root && !samePhysical(await configuredRoot(),root))throw Error('配置根路径变化，请重新预览');
+      const physicalRoot=await fs.realpath(root),previous=await readLocalAvailability(root);
+      if(same(previous,names))return {local:names,previous};
+      opts.review?.({action,root,physicalRoot,previous,local:names});
+      if(opts.apply){if(await fs.realpath(root)!==physicalRoot)throw Error('本机环境配置路径发生变化，请重新预览');await writeLocalAvailability(root,names,previous,path.dirname(configFile()));}
+      return {local:names,previous};
+    };
+  }
   if(action==='env-use' && name && positionals.length===2) {
     if(values.agent || values.path || values.scope || values.project || values.ref || values.mode || values.source || values.cli || values['cli-version'] || values.package || values.bin || values['with-cli'] || values['replace-local'] || values['preserve-local'] || values.takeover || values['baseline-ref'] || values.in || values.env)throw Error('env-use 包含不适用的参数');
     environmentIdentity({name});
@@ -2824,14 +2998,44 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
       if(!values.root && !samePhysical(await configuredRoot(),root))throw Error('配置根路径变化，请重新预览');
       const physicalRoot=await fs.realpath(root);
       const configPath=await resolvedDirectory(path.resolve(configDir));
-      const previous=await readLocalEnvironment(configDir,root);
+      const available=await readLocalAvailability(root);
+      const platform=environmentIdentity().name;
+      if(available && !available.includes(platform))throw Error(`当前平台 ${platform} 未标记为本机使用，请先调整 env-local`);
+      const identityOf=(value:unknown)=>value===null || (isRecord(value)&&value.version===1)?null:environmentDocument(value).environments[name]?.identity??null;
+      const manifest=await rawManifest(root),registered=identityOf(manifest.value);
+      if(registered && registered.platform!==process.platform)throw Error('所选环境属于其他系统，不能作为当前平台的默认环境');
+      const previous=await readLocalEnvironment(configDir,root,false);
       if(previous===name)return {name,previous};
-      const state={action,root,physicalRoot,configPath,name,previous:previous??null};opts.review?.(state);
+      const state={action,root,physicalRoot,configPath,name,available,registered,previous:previous??null};opts.review?.(state);
       if(opts.apply){
-        if(await resolvedDirectory(path.resolve(configDir))!==configPath || await fs.realpath(root)!==physicalRoot)throw Error('本机环境配置路径发生变化，请重新预览');
-        await writeLocalEnvironment(configDir,root,name);
+        const latest=await rawManifest(root),currentRegistered=identityOf(latest.value);
+        if(await resolvedDirectory(path.resolve(configDir))!==configPath || await fs.realpath(root)!==physicalRoot || !same(await readLocalAvailability(root),available) || !same(currentRegistered,registered))throw Error('本机环境配置发生变化，请重新预览');
+        await writeLocalEnvironment(configDir,root,name,{previous,available});
       }
       return {name,previous:previous??null};
+    };
+  }
+  if(['target','add-source','install','update','remove','adopt','share','local','bind','map-cli','sync-cli','env-import','env-confirm'].includes(action)) {
+    const available=await readLocalAvailability(root),platform=environmentIdentity().name;
+    if(available && !available.includes(platform))throw Error(`当前平台 ${platform} 未标记为本机使用，请先调整 env-local`);
+  }
+  if(action==='env-confirm' && name && positionals.length===2) {
+    validateName(name);
+    if(values.agent || values.path || values.scope || values.project || values.ref || values.mode || values.source || values.cli || values['cli-version'] || values.package || values.bin || values['with-cli'] || values['replace-local'] || values['preserve-local'] || values.takeover || values['baseline-ref'] || values.in)throw Error('env-confirm 包含不适用的参数');
+    return opts=>{
+      const run=async()=>{
+        if(!values.root && !samePhysical(await configuredRoot(),root))throw Error('配置根路径变化，请重新预览');
+        const physicalRoot=await fs.realpath(root),current=await rawManifest(root);if(current.value===null)throw Error('清单不存在');
+        const doc=environmentDocument(current.value),{identity,selected}=selectedEnvironment(doc);
+        if(!selected || !Object.values(selected.entries).some(skills=>Object.hasOwn(skills,name)))throw Error('当前环境没有登记该 skill');
+        const available=await readLocalAvailability(root);
+        if(available && !available.includes(environmentIdentity().name))throw Error('当前平台未标记为本机使用');
+        const result={environment:identity.name,skill:name};opts.review?.({action,root,physicalRoot,revision:current.revision,available,result});
+        if(!opts.apply)return result;
+        if((await rawManifest(root)).revision!==current.revision || !same(await readLocalAvailability(root),available) || await fs.realpath(root)!==physicalRoot)throw Error('确认期间配置发生变化');
+        await recordSkillMaintenance(root,[name]);return result;
+      };
+      return opts.apply?withLock(root,run):run();
     };
   }
   const bindRoot = (run: ChangeRun): ChangeRun => async opts => {
@@ -3073,7 +3277,7 @@ const usage = [
   'sm sync lark',
   'sm map-cli NAME --source SOURCE --package PACKAGE --bin BIN --cli-version VERSION --ref REF',
   'sm sync-cli BIN --source SOURCE --package PACKAGE --agent AGENTS --cli-version VERSION --ref REF [--replace-local]',
-  'sm envs | sm env-use NAME | sm migrate',
+  'sm envs | sm env-use NAME | sm env-local PLATFORMS | sm env-confirm SKILL | sm migrate',
   'sm env-import AGENT [--path PATH]',
   'sm abandon AGENT [--in ENVIRONMENT|unassigned]',
   'sm backups | sm backup-migrate',
@@ -3110,6 +3314,8 @@ const commandHelp: Record<string,{description:string;example:string}> = {
   'sync-cli': {description: '联动同步 CLI 与已登记的共享 skills', example: 'sm sync-cli demo --source owner/repo --package demo-cli --agent codex --cli-version 1.0.0 --ref v1.0.0 --json'},
   'envs': {description: '查看当前及已登记环境', example: 'sm envs --json'},
   'env-use': {description: '持久设置本机使用的环境', example: 'sm env-use office --json'},
+  'env-local': {description: '设置本机实际使用的平台列表', example: 'sm env-local windows,wsl --json'},
+  'env-confirm': {description: '确认当前环境的 skill 已维护', example: 'sm env-confirm demo --json'},
   'migrate': {description: '预览旧版清单迁移', example: 'sm migrate --json'},
   'env-import': {description: '将未归属的旧 Agent 导入当前环境', example: 'sm env-import codex --path /absolute/path --json'},
   'abandon': {description: '停止管理 Agent 并尽可能保留安装内容', example: 'sm abandon codex --json'},
@@ -3185,7 +3391,8 @@ function showCommandHelp(action: string) {
   const syntax = commandSyntax(action);
   const flags = new Set([...syntax.matchAll(/--[a-z-]+/g)].map(match => match[0]));
   flags.add('--json');
-  if (!['find','agents','detect'].includes(action)) { flags.add('--root'); flags.add('--env'); }
+  if (!['find','agents','detect'].includes(action)) flags.add('--root');
+  if (!['find','agents','detect','env-use','env-local'].includes(action)) flags.add('--env');
   if (changeActions.has(action)) { flags.add('--apply'); flags.add('--expect'); }
   const options = [...flags].map(flag => '  ' + flag + ': ' + optionHelp[flag]);
   output(['用法: ' + syntax, '说明: ' + details.description, '选项:', ...options,
@@ -3233,7 +3440,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
   }
   if(values.env===undefined && process.env.SKM_ENV===undefined && Object.hasOwn(commandHelp,action) && !['init','find','agents','detect'].includes(action)) {
     const root=values.root?path.resolve(values.root):await configuredRoot();
-    const local=await readLocalEnvironment(path.dirname(configFile()),root);
+    const local=await readLocalEnvironment(path.dirname(configFile()),root,!changeActions.has(action) && action!=='diff');
     if(local!==undefined)process.env.SKM_ENV=local;
   }
   if (changeActions.has(action) && (name || ['init','backup-gc','backup-migrate','migrate'].includes(action) || values.json || values.apply)) return runDirect(command,args);
@@ -3276,8 +3483,12 @@ export async function main(args: string[] = process.argv.slice(2)) {
   }
   const root = values.root ? path.resolve(values.root) : await configuredRoot();
   if (action === 'envs' && positionals.length === 1) {
-    const info=await environmentInventory(root);
-    if(values.json)emit(info);else {output('当前环境: '+info.active.name);for(const item of info.environments)output(item.identity.name+': '+item.agents.join(', '));if(info.unassigned.length)output('待归属: '+info.unassigned.join(', '));if(info.abandoned.length)output('已停止: '+info.abandoned.map(item=>item.environment+'/'+item.agent).join(', '));}
+    let inventory=await environmentInventory(root);
+    let initialized=false,observationWarning:string|undefined;
+    try {initialized=await initializeMaintenanceObservations(root);}catch(error){observationWarning='无法记录首次观察时间: '+errorMessage(error);}
+    if(initialized)inventory=await environmentInventory(root);
+    const info={...inventory,initialized,...(observationWarning?{observationWarning}:{})};
+    if(values.json)emit(info);else {output('当前环境: '+info.active.name);output('本机使用: '+(info.local?.join(', ')??'尚未设置'));if(initialized)output('已记录首次观察时间（同步的维护信息已更新）。');if(observationWarning)output(observationWarning);if('reminderWarning' in info && info.reminderWarning)output(info.reminderWarning);for(const item of info.environments)output(item.identity.name+': '+item.agents.join(', '));for(const item of info.reminders)output(`维护提醒: ${item.environment}/${item.skill} 已超过三个月未维护（${item.since}）；保留其版本和绑定。`);if(info.unassigned.length)output('待归属: '+info.unassigned.join(', '));if(info.abandoned.length)output('已停止: '+info.abandoned.map(item=>item.environment+'/'+item.agent).join(', '));}
     return;
   }
   if (action === 'backups' && positionals.length === 1) {

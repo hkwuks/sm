@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {environmentIdentity,migrateEnvironmentManifest,migrateSystemEnvironments,expiredSharedVersions,readLocalEnvironment,writeLocalEnvironment} from './environments.mjs';
+import {environmentIdentity,migrateEnvironmentManifest,migrateSystemEnvironments,expiredSharedVersions,readLocalEnvironment,writeLocalEnvironment,writeLocalAvailability,observeSkillMaintenance,maintenanceReminders} from './environments.mjs';
+import type {EnvironmentManifest} from './environments.mjs';
 import type {Manifest} from './types.mjs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,29 +9,59 @@ import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import crypto from 'node:crypto';
 
-test('local environment choices persist independently by root and configuration directory',async t=>{
+test('migrates the old selection once into an ignored local marker',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-migration-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'config');await fs.mkdir(root);
+  const exec=promisify(execFile);await exec('git',['init','-q',root]);
+  const canonical=await fs.realpath(root),key=crypto.createHash('sha256').update(process.platform==='win32'?canonical.toLowerCase():canonical).digest('hex');
+  const old=path.join(config,'environments',key+'.json');await fs.mkdir(path.dirname(old),{recursive:true});await fs.writeFile(old,JSON.stringify({name:'office'}));
+  assert.equal(await readLocalEnvironment(config,root),'office');
+  const marker=path.join(root,'skill-manager','local','environments.json');assert.ok((await fs.stat(marker)).isFile());
+  await exec('git',['-C',root,'check-ignore','--quiet',marker]);
+  assert.equal((await exec('git',['-C',root,'status','--porcelain','--untracked-files=all'])).stdout,'');
+  await fs.writeFile(old,JSON.stringify({name:'outdated'}));assert.equal(await readLocalEnvironment(config,root),'office');
+  await writeLocalEnvironment(config,root,'new');assert.equal(await readLocalEnvironment(config,root),'new');
+  assert.equal(JSON.parse(await fs.readFile(old,'utf8')).name,'outdated');
+});
+
+test('preview never migrates a legacy selection before approval',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-preview-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'config');await fs.mkdir(root);
+  const canonical=await fs.realpath(root),key=crypto.createHash('sha256').update(process.platform==='win32'?canonical.toLowerCase():canonical).digest('hex');
+  const old=path.join(config,'skillmgr','environments',key+'.json');await fs.mkdir(path.dirname(old),{recursive:true});await fs.writeFile(old,JSON.stringify({name:'office'}));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile),env:NodeJS.ProcessEnv={...process.env,SKILLMGR_CONFIG_HOME:config};delete env.SKM_ENV;
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--json'],{env})).stdout);
+  const platform=environmentIdentity().name,marker=path.join(root,'skill-manager','local','environments.json'),preview=await call(['env-local',platform]);
+  assert.equal(preview.status,'preview');assert.equal(await fs.stat(marker).then(()=>true,()=>false),false);
+  await call(['env-local',platform,'--apply','--expect',preview.planId]);
+  const result=await call(['envs']);assert.equal(result.data.active.name,'office');assert.deepEqual(result.data.local,[platform]);
+});
+
+test('local environment choices persist by shared root regardless of configuration directory',async t=>{
   const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-local-env-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
   const one=path.join(base,'one'),two=path.join(base,'two'),rootA=path.join(base,'shared-a'),rootB=path.join(base,'shared-b');
   assert.equal(await readLocalEnvironment(one,rootA),undefined);
   await writeLocalEnvironment(one,rootA,'office');
   assert.equal(await readLocalEnvironment(one,rootA),'office');
-  assert.equal(await readLocalEnvironment(two,rootA),undefined);
+  assert.equal(await readLocalEnvironment(two,rootA),'office');
   assert.equal(await readLocalEnvironment(one,rootB),undefined);
   await writeLocalEnvironment(one,rootA,'home');
   assert.equal(await readLocalEnvironment(one,rootA),'home');
   await assert.rejects(writeLocalEnvironment(one,rootA,'../bad'),/无效/);
-  await assert.rejects(writeLocalEnvironment(path.join(rootA,'config'),rootA,'office'),/共享根目录/);
-  assert.equal(await readLocalEnvironment(path.join(rootA,'config'),rootA),undefined);
+  assert.equal(await readLocalEnvironment(path.join(rootA,'config'),rootA),'home');
 });
 
-test('local environment storage refuses an environments directory linked into the shared root',async t=>{
+test('local environment storage refuses linked legacy and new marker directories',async t=>{
   const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-link-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
   const root=path.join(base,'shared'),config=path.join(base,'local');
   await fs.mkdir(root);await fs.mkdir(config);
   await fs.symlink(root,path.join(config,'environments'),process.platform==='win32'?'junction':'dir');
   await assert.rejects(readLocalEnvironment(config,root),/不安全|共享根目录/);
-  await assert.rejects(writeLocalEnvironment(config,root,'office'),/不安全|共享根目录/);
+  const manager=path.join(root,'skill-manager');await fs.mkdir(manager);
+  await fs.symlink(config,path.join(manager,'local'),process.platform==='win32'?'junction':'dir');
+  await assert.rejects(writeLocalEnvironment(config,root,'office'),/不安全/);
 });
 
 test('CLI persists selected environment and allows a one-command override',async t=>{
@@ -54,14 +85,166 @@ test('CLI persists selected environment and allows a one-command override',async
   assert.equal((await call(['envs'])).data.active.name,'office');
 });
 
+test('local environment inventory persists without changing shared registrations',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-local-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'config'),manager=path.join(root,'skill-manager');await fs.mkdir(manager,{recursive:true});
+  const manifest=path.join(manager,'manifest.json'),original=JSON.stringify({version:2,sources:{},groups:{},environments:{wsl:{identity:{name:'wsl',platform:'linux'},targets:{},entries:{codex:{}}}}});await fs.writeFile(manifest,original);
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile),env:NodeJS.ProcessEnv={...process.env,SKILLMGR_CONFIG_HOME:config};delete env.SKM_ENV;
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--json'],{env})).stdout);
+  assert.equal((await call(['envs'])).data.local,null);
+  const preview=await call(['env-local','windows']);assert.equal(preview.status,'preview');
+  assert.equal((await call(['envs'])).data.local,null);
+  assert.equal((await call(['env-local','windows','--apply','--expect',preview.planId])).status,'applied');
+  const info=(await call(['envs'])).data;assert.deepEqual(info.local,['windows']);assert.equal(info.environments[0].identity.name,'wsl');
+  assert.equal(await fs.readFile(manifest,'utf8'),original);
+  await assert.rejects(call(['env-use','wsl']));
+  assert.equal(await fs.readFile(manifest,'utf8'),original);
+  const both=await call(['env-local','windows,wsl']);await call(['env-local','windows,wsl','--apply','--expect',both.planId]);
+  assert.deepEqual((await call(['envs'])).data.local,['windows','wsl']);assert.equal(await fs.readFile(manifest,'utf8'),original);
+});
+
+test('a marked platform permits a custom environment name on that platform',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-custom-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'config');await fs.mkdir(root);
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile),env:NodeJS.ProcessEnv={...process.env,SKILLMGR_CONFIG_HOME:config};delete env.SKM_ENV;
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--json'],{env})).stdout);
+  const platform=environmentIdentity().name,local=await call(['env-local',platform]);await call(['env-local',platform,'--apply','--expect',local.planId]);
+  const selected=await call(['env-use','office']);assert.equal(selected.status,'preview');
+  await call(['env-use','office','--apply','--expect',selected.planId]);
+  const target=path.join(root,'target');await fs.mkdir(target);
+  const preview=await call(['target','codex','--path',target]);assert.equal(preview.status,'preview');
+  assert.equal((await call(['envs'])).data.active.name,'office');
+});
+
+test('a shared marker keeps platform default selections separate across processes',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-platforms-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'config');await fs.mkdir(root);
+  const moduleUrl=new URL('./environments.mjs',import.meta.url).href,exec=promisify(execFile),other=environmentIdentity().name==='wsl'?'windows':'wsl';
+  const simulated=other==='wsl'?'linux':'win32';
+  const script=`Object.defineProperty(process,'platform',{value:${JSON.stringify(simulated)}});process.env.WSL_DISTRO_NAME='test';const m=await import(${JSON.stringify(moduleUrl)});await m.writeLocalEnvironment(${JSON.stringify(config)},${JSON.stringify(root)},'other-office');`;
+  await writeLocalEnvironment(config,root,'current-office');await exec(process.execPath,['--input-type=module','-e',script]);
+  assert.equal(await readLocalEnvironment(config,root),'current-office');
+  const marker=JSON.parse(await fs.readFile(path.join(root,'skill-manager','local','environments.json'),'utf8'));
+  assert.equal(marker.selections[other],'other-office');assert.equal(marker.selections[environmentIdentity().name],'current-office');
+});
+
+test('concurrent local marker changes do not overwrite the successful selection',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-concurrent-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'config');await fs.mkdir(root);
+  await writeLocalEnvironment(config,root,'office');
+  const results=await Promise.allSettled([writeLocalAvailability(root,['windows'],null),writeLocalAvailability(root,['windows','wsl'],null)]);
+  assert.equal(results.filter(item=>item.status==='fulfilled').length,1);assert.equal(results.filter(item=>item.status==='rejected').length,1);
+  const dir=path.join(root,'skill-manager','local'),marker=JSON.parse(await fs.readFile(path.join(dir,'environments.json'),'utf8'));
+  assert.ok([JSON.stringify(['windows']),JSON.stringify(['windows','wsl'])].includes(JSON.stringify(marker.enabled)));
+  assert.equal(await readLocalEnvironment(config,root),'office');assert.equal((await fs.readdir(dir)).some(name=>name==='.lock'||name.startsWith('.env-')),false);
+});
+
 test('retention keeps two newest, all references, and unidentified history',()=>{
   const group=(n:number)=>({directory:'demo-'+n,commit:String(n),baseline:null,skill:'demo',sequence:n});
   const doc={version:2 as const,sources:{},groups:{a:group(1),b:group(2),c:group(3),d:group(4),unknown:{directory:'unknown',commit:null,baseline:null}},environments:{windows:{identity:{name:'windows',host:'',platform:'win32' as const},targets:{},entries:{codex:{demo:{source:'x',ref:null,cli:null,baseline:null,sharedKey:'a',sharedDir:'demo-1'}}}}}};
-  assert.deepEqual(expiredSharedVersions(doc,'demo'),['b']);
+  assert.deepEqual(expiredSharedVersions(doc,'demo'),[]);
   doc.environments.windows.entries.codex.demo.sharedKey='b';
   assert.deepEqual(expiredSharedVersions(doc,'demo'),[]);
   doc.groups.d.sequence=3;
   assert.deepEqual(expiredSharedVersions(doc,'demo'),[]);
+});
+
+test('retention waits until every bound platform advances two actual versions',()=>{
+  const group=(n:number)=>({directory:'demo-'+n,commit:String(n),baseline:null,skill:'demo',sequence:n});
+  const item=(key:string)=>({source:'x',ref:null,cli:null,baseline:null,mode:'shared' as const,sharedKey:key,sharedDir:'demo-'+({a:1,b:2,c:3,d:4}[key as 'a'|'b'|'c'|'d'])});
+  const doc={version:2 as const,sources:{},groups:{a:group(1),b:group(2),c:group(3),d:group(4)},environments:{windows:{identity:{name:'windows',platform:'win32' as const},targets:{},entries:{codex:{demo:item('d')}}},wsl:{identity:{name:'wsl',platform:'linux' as const},targets:{},entries:{claude:{demo:item('b')}}}}};
+  assert.deepEqual(expiredSharedVersions(doc,'demo'),[]);
+  doc.environments.wsl.entries.claude.demo=item('c');
+  assert.deepEqual(expiredSharedVersions(doc,'demo'),['a']);
+  doc.environments.wsl.entries.claude.demo=item('d');
+  assert.deepEqual(expiredSharedVersions(doc,'demo'),['b','a']);
+  doc.environments.wsl.entries.claude.demo=item('missing');
+  assert.deepEqual(expiredSharedVersions(doc,'demo'),[]);
+});
+
+test('maintenance reminders use calendar months and never rebind a stale platform',()=>{
+  const item={source:'x',ref:null,cli:null,baseline:null};
+  const doc={version:2 as const,sources:{},groups:{},environments:{windows:{identity:{name:'windows',platform:'win32' as const},targets:{},entries:{codex:{demo:item}}},wsl:{identity:{name:'wsl',platform:'linux' as const},targets:{},entries:{claude:{demo:structuredClone(item)}}}}};
+  const prior=structuredClone(doc.environments.wsl.entries);
+  observeSkillMaintenance(doc,['demo'],'windows','2026-01-31T12:00:00.000Z');
+  assert.deepEqual(maintenanceReminders(doc,'2026-04-30T11:59:59.000Z'),[]);
+  assert.deepEqual(maintenanceReminders(doc,'2026-04-30T12:00:00.000Z').map(item=>item.environment).sort(),['windows','wsl']);
+  observeSkillMaintenance(doc,['demo'],'windows','2026-05-01T12:00:00.000Z');
+  assert.deepEqual(maintenanceReminders(doc,'2026-05-01T12:00:00.000Z').map(item=>item.environment),['wsl']);
+  assert.deepEqual(doc.environments.wsl.entries,prior);
+});
+
+test('maintenance records reject unsafe skill names',()=>{
+  const doc:EnvironmentManifest={version:2,sources:{},groups:{},environments:{local:{identity:{name:'local',platform:process.platform},targets:{},entries:{codex:JSON.parse('{"__proto__":{"source":"x"}}')}}}};
+  assert.throws(()=>observeSkillMaintenance(doc,['__proto__'],'local','2026-01-01T00:00:00.000Z'),/无效/);
+  assert.equal(Object.hasOwn(Object.prototype,'observed'),false);
+});
+
+test('confirming a skill refreshes only current platform maintenance and reports stale peers',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-confirm-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'config'),manager=path.join(root,'skill-manager');await fs.mkdir(manager,{recursive:true});
+  const current=environmentIdentity(),other={name:current.name==='wsl'?'windows':'wsl',platform:process.platform==='win32'?'linux':'win32'};
+  const item={source:'x',ref:null,cli:null,baseline:null},old='2020-01-01T00:00:00.000Z';
+  const manifest=path.join(manager,'manifest.json'),original={version:2,sources:{},groups:{},environments:{[current.name]:{identity:current,targets:{},entries:{codex:{demo:item}},maintenance:{demo:{observed:old,maintained:old}}},[other.name]:{identity:other,targets:{},entries:{claude:{demo:item}},maintenance:{demo:{observed:old,maintained:old}}}}};await fs.writeFile(manifest,JSON.stringify(original));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile),env:NodeJS.ProcessEnv={...process.env,SKILLMGR_CONFIG_HOME:config};delete env.SKM_ENV;
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--json'],{env})).stdout);
+  const preview=await call(['env-confirm','demo']);assert.equal(preview.status,'preview');
+  assert.equal((await call(['env-confirm','demo','--apply','--expect',preview.planId])).status,'applied');
+  const next=JSON.parse(await fs.readFile(manifest,'utf8'));
+  assert.notEqual(next.environments[current.name].maintenance.demo.maintained,old);
+  assert.deepEqual(next.environments[other.name],original.environments[other.name]);
+  assert.deepEqual((await call(['envs'])).data.reminders.map((r:{environment:string})=>r.environment),[other.name]);
+});
+
+test('first environment observation records an initial time once without changing bindings',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-observe-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'config'),manager=path.join(root,'skill-manager');await fs.mkdir(manager,{recursive:true});
+  const current=environmentIdentity(),item={source:'x',ref:null,cli:null,baseline:null},manifest=path.join(manager,'manifest.json');
+  const initial={version:2,sources:{},groups:{},environments:{[current.name]:{identity:current,targets:{},entries:{codex:{demo:item}}}}};await fs.writeFile(manifest,JSON.stringify(initial));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile),env:NodeJS.ProcessEnv={...process.env,SKILLMGR_CONFIG_HOME:config};delete env.SKM_ENV;
+  const call=async()=>JSON.parse((await exec(process.execPath,[cli,'envs','--root',root,'--json'],{env})).stdout);
+  await call();const seen=JSON.parse(await fs.readFile(manifest,'utf8'));assert.ok(seen.environments[current.name].maintenance.demo.observed);
+  assert.equal(seen.environments[current.name].maintenance.demo.maintained,undefined);
+  assert.deepEqual(seen.environments[current.name].entries,initial.environments[current.name].entries);
+  seen.environments[current.name].maintenance.demo.observed='2020-01-01T00:00:00.000Z';await fs.writeFile(manifest,JSON.stringify(seen));
+  const again=await call();assert.equal(again.data.reminders[0].skill,'demo');
+  assert.equal(JSON.parse(await fs.readFile(manifest,'utf8')).environments[current.name].maintenance.demo.observed,'2020-01-01T00:00:00.000Z');
+});
+
+test('a successful update records maintenance without rebinding another platform',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-maint-update-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--env','local','--json'])).stdout);
+  const apply=async(args:string[])=>{const preview=await call(args);assert.equal(preview.status,'preview');return call([...args,'--apply','--expect',preview.planId]);};
+  const target=path.join(root,'codex'),source=path.join(root,'source','demo');await fs.mkdir(target);await fs.mkdir(source,{recursive:true});
+  await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test\n---\none\n');
+  await apply(['target','codex','--path',target]);await apply(['install','demo','--source',source,'--agent','codex']);
+  const file=path.join(root,'skill-manager','manifest.json'),doc=JSON.parse(await fs.readFile(file,'utf8'));
+  assert.ok(doc.environments.local.maintenance.demo.maintained);
+  const entry=structuredClone(doc.environments.local.entries.codex.demo);
+  doc.environments.remote={identity:{name:'remote',platform:process.platform==='win32'?'linux':'win32'},targets:{},entries:{claude:{demo:entry}}};
+  await fs.writeFile(file,JSON.stringify(doc));await fs.appendFile(path.join(source,'SKILL.md'),'two\n');
+  await apply(['update','demo','--agent','codex']);
+  const next=JSON.parse(await fs.readFile(file,'utf8'));
+  assert.ok(next.environments.local.maintenance.demo.maintained);
+  assert.ok(next.environments.remote.maintenance.demo.observed);
+  assert.equal(next.environments.remote.maintenance.demo.maintained,undefined);
+  assert.deepEqual(next.environments.remote.entries.claude.demo,entry);
+});
+
+test('successive updates retain versions needed by a slower platform and its link',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-platform-versions-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const call=async(platform:string,args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--env',platform,'--json'])).stdout);
+  const apply=async(platform:string,args:string[])=>{const preview=await call(platform,args);assert.equal(preview.status,'preview');return call(platform,[...args,'--apply','--expect',preview.planId]);};
+  const one=path.join(root,'one'),two=path.join(root,'two'),source=path.join(root,'source','demo');await fs.mkdir(one);await fs.mkdir(two);await fs.mkdir(source,{recursive:true});
+  const write=async(version:number)=>fs.writeFile(path.join(source,'SKILL.md'),`---\nname: demo\ndescription: test\n---\nversion ${version}\n`);
+  await write(1);await apply('first',['target','codex','--path',one]);await apply('first',['install','demo','--source',source,'--agent','codex']);
+  await apply('second',['target','claude','--path',two]);await apply('second',['install','demo','--source',source,'--agent','claude']);
+  const foreignLink=path.join(two,'demo'),oldTarget=await fs.realpath(foreignLink),paths=[oldTarget];
+  for(const version of [2,3,4]){await write(version);await apply('first',['update','demo','--agent','codex']);paths.push(await fs.realpath(path.join(one,'demo')));}
+  assert.equal(await fs.realpath(foreignLink),oldTarget);assert.match(await fs.readFile(path.join(foreignLink,'SKILL.md'),'utf8'),/version 1/);
+  for(const item of paths)assert.ok((await fs.stat(item)).isDirectory());
 });
 
 test('system identity does not depend on host or WSL distribution',()=>{
@@ -83,6 +266,14 @@ test('system migration preserves records and refuses conflicting registrations',
   const conflicting=structuredClone(original);conflicting.environments.b=state('c','win32');conflicting.environments.b.entries.codex.demo.ref='v2';
   assert.throws(()=>migrateSystemEnvironments(conflicting),/冲突/);
   assert.equal(conflicting.environments.a.entries.codex.demo.ref,'v1');
+});
+
+test('system migration preserves maintenance history and rejects conflicting histories',()=>{
+  const a={identity:{name:'old-a',platform:'win32' as const},targets:{},entries:{},maintenance:{demo:{observed:'2025-01-01T00:00:00.000Z'}}};
+  const doc:EnvironmentManifest={version:2,sources:{},groups:{},environments:{a}};
+  assert.deepEqual(migrateSystemEnvironments(doc).environments.windows.maintenance,a.maintenance);
+  doc.environments.b={...structuredClone(a),identity:{name:'old-b',platform:'win32'},maintenance:{demo:{observed:'2025-02-01T00:00:00.000Z'}}};
+  assert.throws(()=>migrateSystemEnvironments(doc),/维护记录.*冲突/);
 });
 
 test('hostname manifest migration is previewed and preserves existing skill registrations',async t=>{
@@ -167,7 +358,7 @@ test('an explicitly declared local skill stays local as its files change',async 
   assert.equal(doc.sources.demo,undefined);
 });
 
-test('declaring shared content local includes other environments and unassigned references',async t=>{
+test('declaring shared content local leaves other environments and unassigned references unchanged',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-local-shared-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
   const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--env','local','--json'])).stdout);
@@ -183,7 +374,7 @@ test('declaring shared content local includes other environments and unassigned 
   doc.environments.remote={identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{},entries:{claude:{demo:entry}}};
   await fs.writeFile(file,JSON.stringify(doc,null,2)+'\n');
   const before=await fs.readFile(file,'utf8'),view=await call(['local','demo','--agent','codex']);assert.equal(view.status,'preview');
-  assert.deepEqual(view.details.affected.map((x:{environment:string;agent:string})=>`${x.environment}/${x.agent}`).sort(),['local/codex','remote/claude','unassigned/dsh']);
+  assert.deepEqual(view.details.affected.map((x:{environment:string;agent:string})=>`${x.environment}/${x.agent}`),['local/codex']);
   assert.equal(await fs.readFile(file,'utf8'),before);
   const pending=await fs.readFile(path.join(dest,'SKILL.md'),'utf8');await fs.appendFile(path.join(dest,'SKILL.md'),'changed after preview\n');
   await assert.rejects(call(['local','demo','--agent','codex','--apply','--expect',view.planId]));
@@ -191,14 +382,20 @@ test('declaring shared content local includes other environments and unassigned 
   await fs.writeFile(path.join(dest,'SKILL.md'),pending);
   const fresh=await call(['local','demo','--agent','codex']);
   await call(['local','demo','--agent','codex','--apply','--expect',fresh.planId]);
-  assert.equal(await fs.realpath(dest),canonical);assert.match(await fs.readFile(path.join(dest,'SKILL.md'),'utf8'),/user changes/);
+  assert.notEqual(await fs.realpath(dest),canonical);assert.match(await fs.readFile(path.join(dest,'SKILL.md'),'utf8'),/user changes/);
+  await fs.appendFile(path.join(dest,'SKILL.md'),'private change\n');assert.equal(await fs.readFile(path.join(canonical,'SKILL.md'),'utf8'),pending);
   const after=JSON.parse(await fs.readFile(file,'utf8'));
-  for(const record of [after.environments.local.entries.codex.demo,after.environments.remote.entries.claude.demo,after.unassigned.entries.dsh.demo]){
-    assert.equal(record.source,null);assert.equal(record.historicalSource,source);
-  }
-  assert.equal(after.sources.demo,undefined);
+  assert.equal(after.environments.local.entries.codex.demo.source,null);assert.equal(after.environments.local.entries.codex.demo.historicalSource,source);
+  assert.deepEqual(after.environments.remote.entries.claude.demo,entry);assert.deepEqual(after.unassigned.entries.dsh.demo,entry);
+  assert.deepEqual(after.sources.demo,[source]);
   await fs.writeFile(path.join(dest,'SKILL.md'),original);
   const row=(await call(['list'])).data.find((x:{name:string})=>x.name==='demo');assert.equal(row.status,'local');
+  await fs.appendFile(path.join(source,'SKILL.md'),'new remote\n');
+  await apply(['bind','demo','--source',source,'--agent','codex','--replace-local']);
+  assert.match(await fs.readFile(path.join(dest,'SKILL.md'),'utf8'),/new remote/);
+  assert.equal(await fs.readFile(path.join(canonical,'SKILL.md'),'utf8'),pending);
+  const rebound=JSON.parse(await fs.readFile(file,'utf8'));
+  assert.deepEqual(rebound.environments.remote.entries.claude.demo,entry);assert.deepEqual(rebound.unassigned.entries.dsh.demo,entry);
 });
 
 test('binding a local skill requires an explicit choice before replacing different files',async t=>{
@@ -224,7 +421,7 @@ test('binding a local skill requires an explicit choice before replacing differe
   const saved=records.find(item=>item.copy);assert.ok(saved?.copy);assert.equal(await fs.readFile(path.join(out,saved.copy,'SKILL.md'),'utf8'),'local content');
 });
 
-test('binding a shared local skill updates every registered environment atomically',async t=>{
+test('binding a shared local skill forks the selected platform and preserves other bindings',async t=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-bind-shared-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
   const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
   const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--env','local','--json'])).stdout);
@@ -237,15 +434,44 @@ test('binding a shared local skill updates every registered environment atomical
   doc.unassigned={entries:{dsh:{demo:entry}},targets:{}};
   doc.environments.remote={identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{},entries:{claude:{demo:entry}}};
   await fs.writeFile(file,JSON.stringify(doc,null,2)+'\n');await apply(['local','demo','--agent','codex']);
-  const dest=path.join(target,'demo');await fs.appendFile(path.join(dest,'SKILL.md'),'local\n');await fs.appendFile(path.join(source,'SKILL.md'),'remote\n');
+  const legacy=JSON.parse(await fs.readFile(file,'utf8')),sharedLocal=structuredClone(legacy.environments.local.entries.codex.demo);
+  legacy.environments.remote.entries.claude.demo=structuredClone(sharedLocal);legacy.unassigned.entries.dsh.demo=structuredClone(sharedLocal);
+  delete legacy.sources.demo;
+  await fs.writeFile(file,JSON.stringify(legacy));
+  const dest=path.join(target,'demo'),oldStore=await fs.realpath(dest);await fs.appendFile(path.join(dest,'SKILL.md'),'local\n');await fs.appendFile(path.join(source,'SKILL.md'),'remote\n');
+  const oldContent=await fs.readFile(path.join(oldStore,'SKILL.md'),'utf8');
+  const {bindRemote}=await import('./skillmgr.mjs'),previousEnv=process.env.SKM_ENV;process.env.SKM_ENV='local';
+  t.after(()=>{if(previousEnv===undefined)delete process.env.SKM_ENV;else process.env.SKM_ENV=previousEnv;});
+  const beforeFailure=JSON.parse(await fs.readFile(file,'utf8'));
+  await assert.rejects(bindRemote(root,'demo',source,['codex'],{apply:true,replaceLocal:true,log:()=>{},fetch:async()=>({dir:source,commit:null}),save:async(_r,value)=>{await fs.writeFile(file,JSON.stringify(value,null,2)+'\n');throw Error('injected fork failure');}}),/injected fork failure/);
+  assert.equal(await fs.realpath(dest),oldStore);assert.equal(await fs.readFile(path.join(oldStore,'SKILL.md'),'utf8'),oldContent);
+  assert.deepEqual(JSON.parse(await fs.readFile(file,'utf8')),beforeFailure);
   const args=['bind','demo','--source',source,'--agent','codex','--replace-local'];
   const preview=await call(args);assert.equal(preview.status,'preview');
-  assert.deepEqual(preview.details.affected.map((x:{environment:string;agent:string})=>`${x.environment}/${x.agent}`).sort(),['local/codex','remote/claude','unassigned/dsh']);
+  assert.deepEqual(preview.details.affected.map((x:{environment:string;agent:string})=>`${x.environment}/${x.agent}`),['local/codex']);
   await call([...args,'--apply','--expect',preview.planId]);
   assert.match(await fs.readFile(path.join(dest,'SKILL.md'),'utf8'),/remote/);assert.doesNotMatch(await fs.readFile(path.join(dest,'SKILL.md'),'utf8'),/local/);
   const after=JSON.parse(await fs.readFile(file,'utf8'));
-  const entries=[after.environments.local.entries.codex.demo,after.environments.remote.entries.claude.demo,after.unassigned.entries.dsh.demo];
-  assert.ok(entries.every((x:{source:string})=>x.source===source));assert.equal(new Set(entries.map((x:{sharedKey:string})=>x.sharedKey)).size,1);
+  assert.equal(after.environments.local.entries.codex.demo.source,source);
+  assert.deepEqual(after.environments.remote.entries.claude.demo,sharedLocal);assert.deepEqual(after.unassigned.entries.dsh.demo,sharedLocal);
+  assert.notEqual(await fs.realpath(dest),oldStore);assert.equal(await fs.readFile(path.join(oldStore,'SKILL.md'),'utf8'),oldContent);
+});
+
+test('forking a shared group rejects inconsistent directory bindings without changing either skill',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-fork-corrupt-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--env','local','--json'])).stdout);
+  const apply=async(args:string[])=>{const preview=await call(args);assert.equal(preview.status,'preview');return call([...args,'--apply','--expect',preview.planId]);};
+  const a=path.join(root,'a'),b=path.join(root,'b'),source=path.join(root,'source','demo');await fs.mkdir(a);await fs.mkdir(b);await fs.mkdir(source,{recursive:true});
+  await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test\n---\noriginal\n');
+  await apply(['target','codex','--path',a]);await apply(['target','claude','--path',b]);await apply(['install','demo','--source',source,'--agent','codex,claude']);
+  const file=path.join(root,'skill-manager','manifest.json'),doc=JSON.parse(await fs.readFile(file,'utf8'));
+  const store=path.join(root,'skill-manager','store'),wrong=path.join(store,'wrong-version');await fs.mkdir(wrong);await fs.writeFile(path.join(wrong,'SKILL.md'),'different content');
+  await fs.unlink(path.join(b,'demo'));await fs.symlink(wrong,path.join(b,'demo'),process.platform==='win32'?'junction':'dir');
+  doc.environments.local.entries.claude.demo.sharedDir='wrong-version';doc.environments.remote={identity:{name:'remote',platform:'linux'},targets:{},entries:{dsh:{demo:structuredClone(doc.environments.local.entries.codex.demo)}}};
+  await fs.writeFile(file,JSON.stringify(doc));const before=await fs.readFile(file,'utf8');
+  await assert.rejects(call(['local','demo','--agent','codex,claude']));
+  assert.equal(await fs.readFile(file,'utf8'),before);assert.equal(await fs.readFile(path.join(wrong,'SKILL.md'),'utf8'),'different content');
 });
 
 test('changed remote skills offer structured choices without silently declaring local ownership',async t=>{

@@ -273,6 +273,20 @@ test('new backups reuse identical skill content across different item positions'
   assert.equal((await fs.readdir(path.join(root,'skill-manager','store'))).length,1);
 });
 
+test('backup never reuses an excluded directory even when its generated name collides',async t=>{
+  const {base,root}=await fixture(t),bytes=Buffer.from('retained');
+  const shape={dirs:[''],files:[{path:'/SKILL.md',hash:createHash('sha256').update(bytes).digest('hex'),size:bytes.length}]};
+  const name='x'.repeat(80)+'-'+createHash('sha256').update(JSON.stringify(shape)).digest('hex').slice(0,12);
+  const original=path.join(root,'skill-manager','store',name);await fs.mkdir(original,{recursive:true});await fs.writeFile(path.join(original,'SKILL.md'),bytes);
+  const data={...manifest,groups:{key:{directory:name,commit:null,baseline:null}}};
+  const backup=await createBackup(root,data,[original],'purge-test',[],[name]);
+  const catalog=JSON.parse(await fs.readFile(path.join(root,'skill-manager','backups','backup-info.json'),'utf8'));
+  assert.notEqual(catalog.records[backup].stored.refs[0].directory,name);
+  await fs.rename(original,path.join(base,'removed'));
+  const out=path.join(base,'out');await exportBackup(root,backup,out,{apply:true});
+  assert.deepEqual(await fs.readFile(path.join(out,'item-1','SKILL.md')),bytes);
+});
+
 test('backup information for repeated versions is consolidated instead of scattered',async t=>{
   const {base,root}=await fixture(t),source=path.join(base,'demo');await fs.mkdir(source);
   for(const version of ['one','two','three']) {

@@ -74,10 +74,14 @@ sm target codex --path 'D:\NewSkills\codex\skills' --apply
 
 Windows、WSL 和 Linux 分别记录 Agent 目标、已安装条目及 CLI 绑定。默认环境按操作系统识别，不绑定机器或 WSL 发行版。同一状态根目录下的环境共用来源信息和共享存储；一侧存在的 Agent 不会自动出现在另一侧。Git 同步由用户自行维护。
 
-运行 `sm env-use NAME --json` 预览持久化本机环境选择；使用 `--apply --expect PLAN_ID --json` 应用预览，或在终端使用 `--apply` 确认。标记保存在共享根目录之外的本机用户配置中，按状态根目录分别管理。优先级依次为 `--env`、`SKM_ENV`、本机选择；均未设置时按系统自动选择。
+运行 `sm env-local windows --json` 预览将本机标记为只使用 Windows；如果同时使用 Windows 和 WSL，则使用 `sm env-local windows,wsl --json`。使用 `--apply --expect PLAN_ID --json` 应用准确预览，或在终端使用 `--apply` 确认。这里标记的是系统平台，不是自定义环境名：例如标记 `windows` 后仍可使用名为 `office` 的 Windows 环境。标记只作用于当前配置副本，不删除其他环境的共享登记；配置后维护操作只针对已标记的平台。
+
+使用 `sm env-use NAME --json` 预览当前平台的持久默认环境。优先级依次为 `--env`、`SKM_ENV`、本机选择、系统默认。本机环境列表和默认选择保存在 `skill-manager/local/environments.json`，普通 Git 操作会忽略；强制添加仍可能提交。旧选择一次迁移，原文件保留。不同 Git 副本各有标记；Windows 和 WSL 共用同一个物理目录时共享列表，但各自保存默认选择。
 
 ```powershell
 sm envs --json
+sm env-local windows --json                      # 预览本机环境标记；按准确预览执行
+sm env-confirm NAME --json                       # 预览确认当前平台已维护某个 skill
 sm migrate --json                              # 预览旧版清单迁移
 sm migrate --apply                             # 备份并迁移当前环境
 sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
@@ -85,7 +89,7 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 
 迁移会保留不属于当前系统的旧条目和原始目标路径，标为待归属。导入只登记路径和条目，不安装 skill；完整旧清单保存在备份中。旧版 sm 无法读取迁移后的清单。不同仓库副本各有自己的文件，Git 同步由用户自行维护。
 
-更新保留其他环境登记的版本。共享 skill 和独立副本更新成功后，sm 在 store 中保留最近两个已记录版本；仍有引用或本地修改的额外版本以及无法识别的历史数据也会保留。更新预览会列出待清理的版本和备份；候选内容变化时需要重新预览。如需使用旧主机名环境中的登记，可使用 `sm migrate` 预览并迁移；其他环境不会阻拦当前配置，存在冲突时不会覆盖登记。各环境的 CLI 在本地管理。
+更新保留最近两个已记录版本；更旧的版本只有在该 skill 的所有绑定环境都按实际记录顺序领先至少两版时才可能清理。仍被引用、已修改或无法识别的版本继续保留。维护时间按环境和 skill 记录在共享清单中；首次运行 `sm envs` 时为缺失的时间建立起点，成功安装、更新、声明本地、绑定或执行 `sm env-confirm` 只刷新当前环境。超过按 UTC 计算的三个自然月时，`sm envs` 和相关更新预览会提醒，但不会自动删除或替换其他环境，由该平台自行维护。更新预览列出待清理的版本和备份；候选内容变化时需要重新预览。
 
 ## 命令
 
@@ -113,6 +117,7 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 | `sm local NAME --agent AGENTS` | 将已有内容声明为本地 skill |
 | `sm bind NAME --source SOURCE --agent AGENTS [--ref REF] [--cli CLI --cli-version VERSION] [--replace-local]` | 将本地内容绑定到经核实的来源 |
 | `sm envs` / `sm migrate` / `sm env-import AGENT [--path PATH]` | 查看环境 / 迁移旧版清单 / 导入未归属的 Agent |
+| `sm env-local PLATFORMS` / `sm env-use NAME` / `sm env-confirm NAME` | 设置本机平台列表 / 选择默认环境 / 确认当前平台已维护 |
 | `sm abandon AGENT [--in ENVIRONMENT\|unassigned]` | 停止管理 Agent，尽可能保留已安装文件 |
 | `sm backups` / `sm backup-export NAME --path DIRECTORY` | 列出备份 / 将一份备份导出到新目录 |
 | `sm backup-migrate` / `sm backup-rm NAME` / `sm backup-gc` | 迁移已核验的旧备份 / 删除记录 / 清理无引用对象 |
@@ -148,7 +153,7 @@ sm local NAME --agent 'codex,claude' --json
 sm bind NAME --source OWNER/REPO --agent 'codex,claude' --json
 ```
 
-以上命令只预览。按照下文审批流程应用所选预览，或在终端使用 `--apply` 查看并确认。声明共享 skill 为本地时，使用同一份共享内容的所有已登记引用（包括其他环境）一起变为本地。声明后不再有当前远程来源，原来源保存在 `historicalSource`；`sm check` 会跳过本地 skill 的远程检查。绑定时先核实来源，内容不同时可保留本地，或选择使用 `--replace-local` 预览替换；替换前会备份。网络错误或认证失败不代表 skill 是本地来源。
+以上命令只预览。按照下文审批流程应用所选预览，或在终端使用 `--apply` 查看并确认。声明本地或重新绑定只影响当前环境中选定的 Agent；其他登记仍共享原内容时，sm 为选定链接分出独立的 store 版本，不修改其他登记。声明后不再有当前远程来源，原来源保存在 `historicalSource`；`sm check` 会跳过本地 skill 的远程检查。绑定时先核实来源，内容不同时可保留本地，或选择使用 `--replace-local` 预览替换；替换前会备份。网络错误或认证失败不代表 skill 是本地来源。
 
 对 Agent，受阻的 JSON 预览可能返回 `code: "LOCAL_CHANGES"` 及 `sync`、`local` 选项，或者 `code: "SOURCE_REQUIRED"` 及 `local`、`bind` 选项。询问用户，收集必要的 `requiredInputs`，然后预览选中项的 `args` 并申请执行。终端会显示可选的后续命令；先运行选定命令预览，再加 `--apply` 并确认。
 
@@ -206,6 +211,8 @@ sm backup-gc --json
 ```
 
 `backup-migrate` 预览并校验旧压缩备份，迁移可安全处理的记录，新备份不再压缩。无法安全归属的记录会报告并保留。`backup-rm` 只移除指定备份记录；`backup-gc` 核对全部记录后另行预览并清理无引用的旧对象。更新备份关联其版本；被引用、被修改、失败和无法归属的数据继续受保护。迁移或清理中断可能留下暂存项，应先检查再处理。
+
+单独清理共享目录时，已有备份仍引用该目录则不能清理；本次清理的备份会保存在独立的 store 版本中，确保可恢复。不要为了绕过保护而擅自删除历史备份。
 
 ## 关联 CLI 的技能
 

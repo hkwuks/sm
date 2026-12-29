@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Persist the local environment list and platform selections inside the ignored shared-root marker, migrating the previous selection once.
+- Keep other platforms' bindings and links unchanged during local declarations and source rebinding; retain older versions until all bound platforms have advanced two versions.
+- Record per-platform skill maintenance, remind after three calendar months without automatically replacing or deleting another platform's version, and retain recoverable backups during explicit shared cleanup.
+
 ## 0.0.15 — 2026-12-29
 
 - Persist the selected local environment outside the shared configuration, with per-invocation overrides and system-default fallback.
