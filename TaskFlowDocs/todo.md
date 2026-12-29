@@ -151,3 +151,11 @@
 - Goal: 本机持久选择环境并将备份统一存入 store，按两版集中管理版本与备份记录
 - Task: `TaskFlowDocs/achieved/2026-12-29-local-env-store-backups/`
 - Next action: None — completed and archived.
+
+## Require changelog updates for user-visible changes and every release, and restor
+
+- ID: TF-20261229-3f9a28
+- Status: done
+- Goal: Require changelog updates for user-visible changes and every release, and restore missing 0.0.14 notes
+- Task: `TaskFlowDocs/achieved/2026-12-29-changelog-policy/`
+- Next action: None — completed and archived.
