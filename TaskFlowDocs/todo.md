@@ -147,14 +147,7 @@
 ## 本机持久选择环境并将备份统一存入 store，按两版集中管理
 
 - ID: TF-20261229-676fe0
-- Status: in_progress
-- Priority: normal
-- Owner: Unknown
-- Source: direct user request
-- Kind: capability
-- Added: 2026-12-29
-- Updated: 2026-12-29
+- Status: done
 - Goal: 本机持久选择环境并将备份统一存入 store，按两版集中管理版本与备份记录
-- Task: `TaskFlowDocs/2026-12-29-local-env-store-backups/`
-- Initial files: plan.md=8ea5c9c5e1afe5b4652c0095dc888d3e0afb5725a85e8221d6f76c4114c54aac prd.md=c998452a8f34f094bdacc542e1182551264edfe251a4a1a55e8e0da8e45fcef4 spec.md=20744a9760cef48caa9d73e22a2e9371216003ddd29d662b7c726172fa8f0850
-- Next action: Complete PRD / Spec / Plan and request approval.
+- Task: `TaskFlowDocs/achieved/2026-12-29-local-env-store-backups/`
+- Next action: None — completed and archived.
