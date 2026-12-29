@@ -1,6 +1,7 @@
 # Environments and backups
 
 - Use `sm envs --json` to inspect environment-scoped agents. Defaults identify Windows, WSL and Linux, not machines. Do not infer that an agent is installed in another environment.
+- Use `sm env-use NAME --json` to preview a persistent local environment selection; apply the exact preview using `--apply --expect PLAN_ID --json`. The local selection is scoped to the shared root and stored outside it. A temporary `--env` or `SKM_ENV` takes priority.
 
 - For a version 1 or hostname-based state root, preview `sm migrate --json`; migration backs up the full manifest. Version 1 migration retains foreign or unknown agents as unassigned; conflicting system registrations stop without overwriting. Use `sm env-import AGENT --path ABSOLUTE_PATH --json` to preview importing one without changing skill files.
 

@@ -74,6 +74,8 @@ sm target codex --path 'D:\NewSkills\codex\skills' --apply
 
 Windows、WSL 和 Linux 分别记录 Agent 目标、已安装条目及 CLI 绑定。默认环境按操作系统识别，不绑定机器或 WSL 发行版。同一状态根目录下的环境共用来源信息和共享存储；一侧存在的 Agent 不会自动出现在另一侧。Git 同步由用户自行维护。
 
+运行 `sm env-use NAME --json` 预览持久化本机环境选择；使用 `--apply --expect PLAN_ID --json` 应用预览，或在终端使用 `--apply` 确认。标记保存在共享根目录之外的本机用户配置中，按状态根目录分别管理。优先级依次为 `--env`、`SKM_ENV`、本机选择；均未设置时按系统自动选择。
+
 ```powershell
 sm envs --json
 sm migrate --json                              # 预览旧版清单迁移

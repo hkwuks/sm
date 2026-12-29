@@ -74,6 +74,8 @@ New targets default to each Agent’s user directory: Codex `~/.codex/skills`, C
 
 Windows, WSL and Linux have separate Agent targets, installed entries and CLI bindings. The default environment is based on the operating system, not the machine or WSL distribution. Sources and the shared store are common to environments in the same state root. An Agent present in one environment is not automatically installed in another. Git synchronization is managed by the user.
 
+Use `sm env-use NAME --json` to preview a persistent local selection, then apply it with `--apply --expect PLAN_ID --json` or confirm `--apply` interactively. The selection is stored in the local user configuration outside the shared root and scoped to that root. Selection priority is `--env`, `SKM_ENV`, the local selection, then the system default.
+
 ```sh
 sm envs --json
 sm migrate --json                         # preview a version 1 manifest migration

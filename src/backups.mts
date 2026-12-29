@@ -181,6 +181,25 @@ export async function listBackups(root:string) {
   return result;
 }
 
+export async function inspectLegacyBackupMigration(root:string) {
+  const rows=await listBackups(root),records:Array<{name:string;format:string;fingerprint:string;files:number}>=[];
+  const references=new Map<string,number>();
+  for(const row of rows) {
+    const dir=path.join(backups(root),backupId(row.name));await safeDir(dir);
+    if((await namedStreams([dir])).length)throw Error('旧备份含 NTFS 附加数据流，不能安全迁移: '+row.name);
+    const capture=await captureTree(dir);
+    const index=await readIndex(dir);
+    if(index) {
+      await verifyIndex(root,index);
+      for(const object of new Set(index.files.map(file=>file.hash)))references.set(object,(references.get(object)??0)+1);
+      records.push({name:row.name,format:row.format,fingerprint:hash(Buffer.from(JSON.stringify(capture.index))),files:index.files.length});
+    } else {
+      records.push({name:row.name,format:row.format,fingerprint:hash(Buffer.from(JSON.stringify(capture.index))),files:capture.index.files.length});
+    }
+  }
+  return {records,sharedObjects:[...references.values()].filter(count=>count>1).length};
+}
+
 export async function exportBackup(root:string,id:string,dest:string,opts:ChangeOptions={}) {
   backupId(id);const backup=path.join(backups(root),id);await safeDir(backups(root));await safeDir(backup);
   const requested=path.resolve(dest),parent=await fs.realpath(path.dirname(requested));await safeDir(parent);

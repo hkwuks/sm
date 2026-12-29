@@ -20,7 +20,7 @@ export {observeLarkCli} from './lark-cli.mjs';
 import { captureLarkStateFile, larkStatePath, planLarkState, writeLarkStateFile, restoreLarkStateFile } from './lark-state.mjs';
 import type { CliInstallation, CliRelease, CliPackageOps } from './cli-packages.mjs';
 import { createBackup, listBackups, exportBackup, compactBackups, removeBackup, garbageCollectBackups, stageVersionBackups, markVersionBackupComplete, planVersionBackups, protectedBackupTargets, versionBackupAssociations } from './backups.mjs';
-import { belongsToPlatform, environmentIdentity, migrateEnvironmentManifest, migrateSystemEnvironments, expiredSharedVersions } from './environments.mjs';
+import { belongsToPlatform, environmentIdentity, migrateEnvironmentManifest, migrateSystemEnvironments, expiredSharedVersions, readLocalEnvironment, writeLocalEnvironment } from './environments.mjs';
 import type { EnvironmentManifest } from './environments.mjs';
 
 export const agents = ['codex', 'claude', 'dsh', 'opencode'];
@@ -2769,7 +2769,7 @@ type Arguments = ReturnType<typeof parseCommand>;
 const aliases: Record<string,string> = {ls:'list', add:'add-source', c:'check', up:'update', rm:'remove'};
 const cliAction = (action = '') => Object.hasOwn(aliases, action) ? aliases[action] : action;
 type ChangeRun = (options: ChangeOptions) => Promise<unknown>;
-const changeActions = new Set(['sync','init','target','add-source','install','update','remove','purge','adopt','share','local','bind','map-cli','sync-cli','backup-compact','backup-export','backup-rm','backup-gc','migrate','env-import','abandon']);
+const changeActions = new Set(['sync','init','target','add-source','install','update','remove','purge','adopt','share','local','bind','map-cli','sync-cli','backup-compact','backup-export','backup-rm','backup-gc','migrate','env-import','abandon','env-use']);
 type PlanStatus = 'preview' | 'no-change' | 'blocked';
 interface Approval {
   digest: string;
@@ -2816,6 +2816,24 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
     return opts => init(values.root,process.env,{...opts,review:opts.review && (state => opts.review!({...state,action}))});
   }
   const root = values.root ? path.resolve(values.root) : await configuredRoot();
+  if(action==='env-use' && name && positionals.length===2) {
+    if(values.agent || values.path || values.scope || values.project || values.ref || values.mode || values.source || values.cli || values['cli-version'] || values.package || values.bin || values['with-cli'] || values['replace-local'] || values['preserve-local'] || values.takeover || values['baseline-ref'] || values.in || values.env)throw Error('env-use 包含不适用的参数');
+    environmentIdentity({name});
+    const configDir=path.dirname(configFile());
+    return async opts=>{
+      if(!values.root && !samePhysical(await configuredRoot(),root))throw Error('配置根路径变化，请重新预览');
+      const physicalRoot=await fs.realpath(root);
+      const configPath=await resolvedDirectory(path.resolve(configDir));
+      const previous=await readLocalEnvironment(configDir,root);
+      if(previous===name)return {name,previous};
+      const state={action,root,physicalRoot,configPath,name,previous:previous??null};opts.review?.(state);
+      if(opts.apply){
+        if(await resolvedDirectory(path.resolve(configDir))!==configPath || await fs.realpath(root)!==physicalRoot)throw Error('本机环境配置路径发生变化，请重新预览');
+        await writeLocalEnvironment(configDir,root,name);
+      }
+      return {name,previous:previous??null};
+    };
+  }
   const bindRoot = (run: ChangeRun): ChangeRun => async opts => {
     if (!opts.review) return run(opts);
     if (!values.root && !samePhysical(await configuredRoot(),root)) throw Error('配置根路径变化，请重新预览');
@@ -3055,7 +3073,7 @@ const usage = [
   'sm sync lark',
   'sm map-cli NAME --source SOURCE --package PACKAGE --bin BIN --cli-version VERSION --ref REF',
   'sm sync-cli BIN --source SOURCE --package PACKAGE --agent AGENTS --cli-version VERSION --ref REF [--replace-local]',
-  'sm envs | sm migrate',
+  'sm envs | sm env-use NAME | sm migrate',
   'sm env-import AGENT [--path PATH]',
   'sm abandon AGENT [--in ENVIRONMENT|unassigned]',
   'sm backups | sm backup-compact',
@@ -3091,6 +3109,7 @@ const commandHelp: Record<string,{description:string;example:string}> = {
   'map-cli': {description: '登记已核实的 CLI 与 skill 版本映射', example: 'sm map-cli demo --source owner/repo --package demo-cli --bin demo --cli-version 1.0.0 --ref v1.0.0 --json'},
   'sync-cli': {description: '联动同步 CLI 与已登记的共享 skills', example: 'sm sync-cli demo --source owner/repo --package demo-cli --agent codex --cli-version 1.0.0 --ref v1.0.0 --json'},
   'envs': {description: '查看当前及已登记环境', example: 'sm envs --json'},
+  'env-use': {description: '持久设置本机使用的环境', example: 'sm env-use office --json'},
   'migrate': {description: '预览旧版清单迁移', example: 'sm migrate --json'},
   'env-import': {description: '将未归属的旧 Agent 导入当前环境', example: 'sm env-import codex --path /absolute/path --json'},
   'abandon': {description: '停止管理 Agent 并尽可能保留安装内容', example: 'sm abandon codex --json'},
@@ -3211,6 +3230,11 @@ export async function main(args: string[] = process.argv.slice(2)) {
       process.exitCode = 1;
       return;
     }
+  }
+  if(values.env===undefined && process.env.SKM_ENV===undefined && Object.hasOwn(commandHelp,action) && !['init','find','agents','detect'].includes(action)) {
+    const root=values.root?path.resolve(values.root):await configuredRoot();
+    const local=await readLocalEnvironment(path.dirname(configFile()),root);
+    if(local!==undefined)process.env.SKM_ENV=local;
   }
   if (changeActions.has(action) && (name || ['init','backup-compact','backup-gc','migrate'].includes(action) || values.json || values.apply)) return runDirect(command,args);
   if (values.source !== undefined || values['baseline-ref'] !== undefined || values.expect !== undefined) throw Error('参数仅用于相应的写入命令');

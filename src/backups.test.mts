@@ -6,7 +6,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { createBackup, listBackups, exportBackup, compactBackups, removeBackup, garbageCollectBackups, markVersionBackupComplete, stageVersionBackups, planVersionBackups, protectedBackupTargets } from './backups.mjs';
+import { createBackup, listBackups, exportBackup, compactBackups, removeBackup, garbageCollectBackups, markVersionBackupComplete, stageVersionBackups, planVersionBackups, protectedBackupTargets, inspectLegacyBackupMigration } from './backups.mjs';
 
 async function fixture(t:TestContext) {
   const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-backup-test-'));
@@ -15,6 +15,51 @@ async function fixture(t:TestContext) {
   return {base,root,store:path.join(root,'skill-manager','backup-objects')};
 }
 const manifest={version:1 as const,entries:{}};
+
+test('legacy migration inspection verifies shared objects without changing existing backups',async t=>{
+  const {base,root,store}=await fixture(t),source=path.join(base,'source');
+  await fs.mkdir(source);await fs.writeFile(path.join(source,'SKILL.md'),'shared bytes');
+  const one=await createBackup(root,manifest,[source],'one');
+  const two=await createBackup(root,manifest,[source],'two');
+  const before=(await fs.readdir(store)).sort();
+  const plan=await inspectLegacyBackupMigration(root);
+  assert.equal(plan.records.length,2);
+  assert.ok(plan.sharedObjects>0);
+  assert.deepEqual((await fs.readdir(store)).sort(),before);
+  assert.ok(await fs.stat(one));assert.ok(await fs.stat(two));
+  await fs.writeFile(path.join(one,'user-note.txt'),'preserve');
+  const changed=await inspectLegacyBackupMigration(root);
+  assert.notEqual(changed.records.find(x=>x.name===path.basename(one))?.fingerprint,plan.records.find(x=>x.name===path.basename(one))?.fingerprint);
+  const index=JSON.parse(await fs.readFile(path.join(one,'backup-index.json'),'utf8'));
+  const item=index.files.find((x:{path:string})=>x.path==='item-1/SKILL.md');
+  await fs.writeFile(path.join(store,item.hash+'.gz'),'corrupt');
+  await assert.rejects(inspectLegacyBackupMigration(root));
+  assert.ok(await fs.stat(one));assert.ok(await fs.stat(two));
+});
+
+test('migration identifies a reusable store version only while its contents match',async t=>{
+  const {root}=await fixture(t),dir=path.join(root,'skill-manager','store','demo-v1'),key='a'.repeat(64);
+  await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'SKILL.md'),'version one');
+  const data={version:1 as const,entries:{},groups:{[key]:{directory:'demo-v1',skill:'demo',commit:null,baseline:null}}};
+  await createBackup(root,data,[dir],'update-demo',[{name:'skill-versions.json',bytes:Buffer.from(JSON.stringify([key]))}]);
+  const before=await inspectLegacyBackupMigration(root);
+  assert.deepEqual(before.records[0].reusableVersions,[{key,directory:'demo-v1',item:'item-1'}]);
+  await fs.writeFile(path.join(dir,'SKILL.md'),'local edit');
+  const after=await inspectLegacyBackupMigration(root);
+  assert.deepEqual(after.records[0].reusableVersions,[]);
+});
+
+test('new backup contents and records are held in store without a compressed object directory',async t=>{
+  const {base,root}=await fixture(t),source=path.join(base,'source');
+  await fs.mkdir(source);await fs.writeFile(path.join(source,'SKILL.md'),'retained skill');
+  const backup=await createBackup(root,manifest,[source],'update-demo');
+  const store=path.join(root,'skill-manager','store');
+  assert.ok(path.relative(store,backup) && !path.relative(store,backup).startsWith('..'));
+  await assert.rejects(fs.stat(path.join(root,'skill-manager','backup-objects')),{code:'ENOENT'});
+  await assert.rejects(fs.stat(path.join(root,'skill-manager','backups')),{code:'ENOENT'});
+  const out=path.join(base,'export');await exportBackup(root,path.basename(backup),out,{apply:true});
+  assert.equal(await fs.readFile(path.join(out,'item-1','SKILL.md'),'utf8'),'retained skill');
+});
 
 test('version backup cleanup preserves referenced, failed and unclassified backups',async t=>{
   const {root,store}=await fixture(t),old='a'.repeat(64),live='b'.repeat(64);

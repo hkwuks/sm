@@ -1,4 +1,7 @@
 import path from 'node:path';
+import * as fs from 'node:fs/promises';
+import crypto from 'node:crypto';
+import {resolvedDirectory} from './targets.mjs';
 import type {Manifest, TargetRecord, SkillEntry, SharedGroup, CliMapping} from './types.mjs';
 
 export interface EnvironmentIdentity {name:string; host?:string; platform:NodeJS.Platform; distro?:string}
@@ -39,6 +42,33 @@ export function environmentIdentity(options:{name?:string;host?:string;platform?
   const name=options.name??(distro?'wsl':platform==='win32'?'windows':slug(platform));
   if(!validName.test(name)||badName.has(name.toLowerCase()))throw Error('无效的环境名称');
   return {name,platform};
+}
+async function localEnvironmentPath(configDir:string,root:string) {
+  const config=await resolvedDirectory(path.resolve(configDir)),shared=await resolvedDirectory(path.resolve(root)),rel=path.relative(shared,config);
+  if(!rel || (!rel.startsWith('..'+path.sep) && rel!=='..' && !path.isAbsolute(rel)))throw Error('本机环境配置不能位于共享根目录内');
+  try {const stat=await fs.lstat(path.join(config,'environments'));if(stat.isSymbolicLink()||!stat.isDirectory())throw Error('本机环境配置目录不安全');}
+  catch(error) {if(!(error instanceof Error && 'code' in error && error.code==='ENOENT'))throw error;}
+  const key=crypto.createHash('sha256').update(process.platform==='win32'?shared.toLowerCase():shared).digest('hex');
+  return path.join(config,'environments',key+'.json');
+}
+export async function readLocalEnvironment(configDir:string,root:string):Promise<string|undefined> {
+  const file=await localEnvironmentPath(configDir,root);
+  try {
+    const stat=await fs.lstat(file);if(stat.isSymbolicLink()||!stat.isFile())throw Error('本机环境配置不是普通文件');
+    const value:unknown=JSON.parse(await fs.readFile(file,'utf8'));
+    if(!value || typeof value!=='object' || !('name' in value) || typeof value.name!=='string')throw Error('本机环境配置无效');
+    return environmentIdentity({name:value.name}).name;
+  } catch(error) {if(error instanceof Error && 'code' in error && error.code==='ENOENT')return undefined;throw error;}
+}
+export async function writeLocalEnvironment(configDir:string,root:string,name:string) {
+  environmentIdentity({name});const file=await localEnvironmentPath(configDir,root),dir=path.dirname(file);
+  await fs.mkdir(dir,{recursive:true});
+  if(await localEnvironmentPath(configDir,root)!==file || (await fs.lstat(dir)).isSymbolicLink())throw Error('本机环境配置目录不安全');
+  try {const stat=await fs.lstat(file);if(stat.isSymbolicLink()||!stat.isFile())throw Error('本机环境配置不是普通文件');}
+  catch(error) {if(!(error instanceof Error && 'code' in error && error.code==='ENOENT'))throw error;}
+  const temp=path.join(dir,'.env-'+crypto.randomUUID());
+  try {await fs.writeFile(temp,JSON.stringify({name})+'\n',{flag:'wx',mode:0o600});await fs.rename(temp,file);}
+  finally {await fs.rm(temp,{force:true});}
 }
 export function migrateSystemEnvironments(old:EnvironmentManifest):EnvironmentManifest {
   const result=structuredClone(old), environments:Record<string,EnvironmentState>={};
