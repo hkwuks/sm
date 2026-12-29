@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.15 — 2026-12-29
+
+- Persist the selected local environment outside the shared configuration, with per-invocation overrides and system-default fallback.
+- Retain skill versions in the shared store and consolidate recovery information in the backup directory without creating compressed backups.
+- Preserve referenced and locally modified versions, retain two versions by default, and migrate verifiable legacy backups without losing recovery data.
+
+The repository skill is installed separately and is not included in the npm package. Real WSL host validation remains outstanding. Legacy backups that cannot be safely migrated remain in place.
+
 ## 0.0.13 — 2026-12-25
 
 - Synchronize skills with a separately upgraded CLI using a verified target mapping, without reinstalling the CLI.
