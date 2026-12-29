@@ -20,7 +20,7 @@ The installed CLI can differ from this skill: use `sm help`, `sm -h`, or `sm --h
 | Inspect or update | `sm diff NAME --agent AGENT --json` previews the update; `sm update NAME --agent 'A,B' --json` previews a batch. Add `--with-cli` only when the user chooses an offered CLI upgrade |
 | Remove | `sm rm NAME --agent 'A,B' --json` removes selected registrations/installations. `sm purge SHARED_DIRECTORY --json` separately previews orphaned shared-file cleanup |
 | Adopt, share, or resolve local changes | Read [ownership.md](references/ownership.md) for `adopt`, `share`, `local`, `bind`, target migration and conflicts |
-| Manage multiple environments or backups | Read [environments-backups.md](references/environments-backups.md) for `envs`, `migrate`, `env-import`, `abandon`, and backup commands |
+| Manage multiple environments or backups | Read [environments-backups.md](references/environments-backups.md) for `envs`, `env-local`, `env-use`, `env-confirm`, `migrate`, `env-import`, `abandon`, and backup commands |
 | Manage CLI-dependent skills or Lark status | Read [cli-integrations.md](references/cli-integrations.md) for takeover, verified version mappings, `sync-cli`, and `sync lark` |
 
 Bare `sm` shows common commands grouped by purpose. Use explicit arguments; missing required arguments report usage and an error. For automated work use JSON. `ls` aliases `list`, `c` aliases `check`, and `up` and `rm` alias `update` and `remove`.

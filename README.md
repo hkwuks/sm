@@ -74,10 +74,14 @@ New targets default to each Agent’s user directory: Codex `~/.codex/skills`, C
 
 Windows, WSL and Linux have separate Agent targets, installed entries and CLI bindings. The default environment is based on the operating system, not the machine or WSL distribution. Sources and the shared store are common to environments in the same state root. An Agent present in one environment is not automatically installed in another. Git synchronization is managed by the user.
 
-Use `sm env-use NAME --json` to preview a persistent local selection, then apply it with `--apply --expect PLAN_ID --json` or confirm `--apply` interactively. The selection is stored in the local user configuration outside the shared root and scoped to that root. Selection priority is `--env`, `SKM_ENV`, the local selection, then the system default.
+Use `sm env-local windows --json` to preview marking only Windows as locally used, or `sm env-local windows,wsl --json` when both are used. Apply the exact preview with `--apply --expect PLAN_ID --json`, or confirm `--apply` interactively. The list identifies system platforms, not custom environment names: for example, a Windows environment named `office` is usable when `windows` is marked. The list is local to this checkout and does not remove other environments' shared registrations. A configured list restricts maintenance to marked platforms.
+
+Use `sm env-use NAME --json` to preview the persistent default selection for the current platform. Selection priority is `--env`, `SKM_ENV`, the local selection, then the system default. The local list and selections are stored in `skill-manager/local/environments.json`, ignored by ordinary Git operations; explicitly forcing an add can still include them. The previous selection is migrated once and its old file is left intact. Separate Git checkouts have separate local markers; Windows and WSL sharing one physical checkout share the list but keep separate platform selections.
 
 ```sh
 sm envs --json
+sm env-local windows --json               # preview local availability; apply the exact preview
+sm env-confirm NAME --json                # preview confirming maintenance of a skill
 sm migrate --json                         # preview a version 1 manifest migration
 sm migrate --apply                        # back up and migrate the current environment
 sm env-import dsh --path /absolute/path --json  # preview importing an unassigned legacy agent
@@ -85,7 +89,7 @@ sm env-import dsh --path /absolute/path --json  # preview importing an unassigne
 
 Migration keeps old entries whose paths do not match the current platform as unassigned, including their original target paths. Importing only records the chosen path and entries; it does not install skills. The full previous manifest is saved in a backup. Version 1 clients cannot use the migrated manifest. Separate repository checkouts have separate files; Git synchronization remains the user's responsibility.
 
-Updates retain other environments' registered versions. For shared skills and independent copies, sm keeps the two newest tracked versions in the store and any additional referenced or modified versions; unknown historical data is retained. Update previews list version and backup cleanup candidates; changed candidates require a new preview. To use registrations from a hostname-based environment, preview and apply `sm migrate`; other environments do not block current setup, and conflicting registrations are not overwritten. Each environment's CLI is managed locally.
+Updates keep the two newest tracked versions and retain older versions until every environment bound to the skill has advanced at least two tracked versions beyond them. Referenced, modified and unidentified versions remain protected. Maintenance timestamps are recorded per environment and skill in the shared manifest. The first `sm envs` observation initializes missing timestamps in that manifest; successful installation, update, local declaration, binding or `sm env-confirm` refreshes the current environment. After three UTC calendar months, `sm envs` and relevant update previews remind you; they do not delete or rebind a stale environment. The other platform maintains itself. Update previews list version and backup cleanup candidates; changed candidates require a new preview.
 
 ## Commands
 
@@ -113,6 +117,7 @@ The table covers every command. `NAME` is a skill name, `SOURCE` is a source, an
 | `sm local NAME --agent AGENTS` | Declare installed content local |
 | `sm bind NAME --source SOURCE --agent AGENTS [--ref REF] [--cli CLI --cli-version VERSION] [--replace-local]` | Bind local content to a verified source |
 | `sm envs` / `sm migrate` / `sm env-import AGENT [--path PATH]` | Inspect environments / migrate a version 1 manifest / import an unassigned agent |
+| `sm env-local PLATFORMS` / `sm env-use NAME` / `sm env-confirm NAME` | Set local platform list / select a default / confirm current-platform maintenance |
 | `sm abandon AGENT [--in ENVIRONMENT\|unassigned]` | Stop managing an agent while preserving installed files where possible |
 | `sm backups` / `sm backup-export NAME --path DIRECTORY` | List backups / export one into a new directory |
 | `sm backup-migrate` / `sm backup-rm NAME` / `sm backup-gc` | Migrate verified legacy backups / remove a record / collect unreferenced objects |
@@ -150,7 +155,7 @@ sm local NAME --agent 'codex,claude' --json
 sm bind NAME --source OWNER/REPO --agent 'codex,claude' --json
 ```
 
-These commands preview changes. Apply the chosen preview using the approval flow below, or use `--apply` in a terminal to review and confirm. Declaring a shared skill local applies to all registered references to that shared content, including other environments. A local skill has no active remote source; a previous source remains as `historicalSource`, and `sm check` skips remote checks for it. Binding verifies the source first. If its content differs, choose whether to keep the local files or preview binding with `--replace-local`; replacement backs up the files. Network or authentication errors do not establish that a skill is local.
+These commands preview changes. Apply the chosen preview using the approval flow below, or use `--apply` in a terminal to review and confirm. Declaring or binding affects the selected agents in the current environment. When other registrations share the same stored content, sm forks the selected links into a separate stored version rather than modifying the other registrations. A local skill has no active remote source; a previous source remains as `historicalSource`, and `sm check` skips remote checks for it. Binding verifies the source first. If its content differs, choose whether to keep the local files or preview binding with `--replace-local`; replacement backs up the files. Network or authentication errors do not establish that a skill is local.
 
 For agents, a blocked JSON preview may include `code: "LOCAL_CHANGES"` with `sync` and `local` choices, or `code: "SOURCE_REQUIRED"` with `local` and `bind` choices. Ask the user, collect any `requiredInputs`, then preview the selected `args` before requesting approval. Terminal output lists follow-up commands; preview the chosen command, then add `--apply` and confirm.
 
@@ -206,6 +211,8 @@ sm backup-gc --json
 ```
 
 `backup-migrate` previews verified old compressed records and migrates supported records without compressing new backups. Records that cannot be safely classified are reported and retained. `backup-rm` removes only the selected record; `backup-gc` separately previews and removes unreferenced legacy objects after checking all records. Update backups are associated with their versions; referenced, modified, failed and unclassified data remain protected. Interrupted migration or cleanup leaves temporary entries for inspection; do not discard them without checking.
+
+Explicit shared-directory cleanup refuses existing backup references and keeps a separately stored, recoverable snapshot for its own backup. Do not delete historical backups merely to bypass that protection.
 
 ## Skills tied to a CLI
 

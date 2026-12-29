@@ -156,7 +156,7 @@ async function restoreWindowsBirthtimes(stage:string,index:BackupIndex) {
   });
 }
 
-export async function createBackup(root:string,data:Manifest,paths:string[],label:string,extraFiles:Array<{name:string;bytes:Buffer}>=[]) {
+export async function createBackup(root:string,data:Manifest,paths:string[],label:string,extraFiles:Array<{name:string;bytes:Buffer}>=[],excludedStoreDirectories:string[]=[]) {
   const reserved=new Set(['manifest.json','paths.json']);
   for(const extra of extraFiles) {
     const name=safeRelative(extra.name);
@@ -191,12 +191,14 @@ export async function createBackup(root:string,data:Manifest,paths:string[],labe
       const expected=contentShape(check.capture);let directory:string|undefined;
       for(const group of Object.values(data.groups??{})) {
         if(typeof group.directory!=='string' || group.directory.startsWith('.') || group.directory.includes('/') || group.directory.includes('\\'))continue;
+        if(excludedStoreDirectories.some(name=>name.toLowerCase()===group.directory.toLowerCase()))continue;
         try {safeRelative(group.directory);const candidate=await captureTree(path.join(store,group.directory),item);if(same(contentShape(candidate.index),expected)){directory=group.directory;break;}}catch { /* Unverifiable candidates are not reused. */ }
       }
       if(!directory) {
         const name=path.basename(check.path).replace(/[^a-zA-Z0-9._-]/g,'-').replace(/^[^a-zA-Z0-9]+/,'').slice(0,80)||'skill';
         const normalized={dirs:expected.dirs.map(value=>value.slice(item.length)),files:expected.files.map(file=>({...file,path:file.path.slice(item.length)}))};
         directory=name+'-'+hash(Buffer.from(JSON.stringify(normalized))).slice(0,12);
+        if(excludedStoreDirectories.some(excluded=>excluded.toLowerCase()===directory!.toLowerCase()))directory+='-backup';
         const destination=path.join(store,directory),current=await exists(destination);
         if(current) {
           if(!same(contentShape((await captureTree(destination,item)).index),expected))throw Error('store 版本目录冲突: '+destination);
@@ -618,14 +620,14 @@ export async function versionBackupAssociations(root:string) {
 export async function planVersionBackups(root:string,live:Set<string>) {
   return (await versionBackupAssociations(root)).filter(item=>item.cleanable && item.keys.every(key=>!live.has(key))).map(({name,fingerprint})=>({name,fingerprint}));
 }
-export async function protectedBackupTargets(root:string,ignore?:string):Promise<string[]> {
+export async function protectedBackupTargets(root:string,ignore?:string,includeEligible=false):Promise<string[]> {
   const targets=new Set<string>();
   const associations=new Map((await versionBackupAssociations(root)).map(item=>[item.name,item]));
   const catalog=await readCatalog(root);
   for(const row of await listBackups(root)) {
     if(row.name===ignore)continue;
     if(row.format==='catalog') {
-      const record=catalog.value.records[row.name];if(associations.get(row.name)?.cleanable)continue;
+      const record=catalog.value.records[row.name];if(!includeEligible && associations.get(row.name)?.cleanable)continue;
       for(const ref of record.stored.refs)targets.add(ref.directory.toLowerCase());
       const paths:unknown=JSON.parse(Buffer.from(record.files['paths.json']??'W10=','base64').toString('utf8'));
       if(!Array.isArray(paths))throw Error('备份路径记录无效: '+row.name);
@@ -640,11 +642,11 @@ export async function protectedBackupTargets(root:string,ignore?:string):Promise
     }
     const dir=path.join(backups(root),row.name),index=await readIndex(dir);
     const stored=await readStoreBackup(dir);
-    if(stored && associations.get(row.name)?.cleanable)continue;
+    if(stored && !includeEligible && associations.get(row.name)?.cleanable)continue;
     if(stored)for(const ref of stored.refs)targets.add(ref.directory.toLowerCase());
     const marker=await exists(path.join(dir,'.sm-committed'));
     const metadata=index?.files.find(file=>file.path==='skill-versions.json');
-    if(metadata && marker?.isFile() && !marker.isSymbolicLink()) {
+    if(!includeEligible && metadata && marker?.isFile() && !marker.isSymbolicLink()) {
       const value:unknown=JSON.parse((await verifiedObject(root,metadata)).toString('utf8'));
       if(Array.isArray(value) && value.length && value.every(key=>typeof key==='string' && /^[a-f0-9]{64}$/.test(key)))continue;
     }
