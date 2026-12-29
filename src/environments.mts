@@ -43,16 +43,19 @@ export function environmentIdentity(options:{name?:string;host?:string;platform?
   if(!validName.test(name)||badName.has(name.toLowerCase()))throw Error('无效的环境名称');
   return {name,platform};
 }
-async function localEnvironmentPath(configDir:string,root:string) {
+async function localEnvironmentPath(configDir:string,root:string,readOnly=false):Promise<string|undefined> {
   const config=await resolvedDirectory(path.resolve(configDir)),shared=await resolvedDirectory(path.resolve(root)),rel=path.relative(shared,config);
-  if(!rel || (!rel.startsWith('..'+path.sep) && rel!=='..' && !path.isAbsolute(rel)))throw Error('本机环境配置不能位于共享根目录内');
+  if(!rel || (!rel.startsWith('..'+path.sep) && rel!=='..' && !path.isAbsolute(rel))) {
+    if(readOnly)return undefined;
+    throw Error('本机环境配置不能位于共享根目录内');
+  }
   try {const stat=await fs.lstat(path.join(config,'environments'));if(stat.isSymbolicLink()||!stat.isDirectory())throw Error('本机环境配置目录不安全');}
   catch(error) {if(!(error instanceof Error && 'code' in error && error.code==='ENOENT'))throw error;}
   const key=crypto.createHash('sha256').update(process.platform==='win32'?shared.toLowerCase():shared).digest('hex');
   return path.join(config,'environments',key+'.json');
 }
 export async function readLocalEnvironment(configDir:string,root:string):Promise<string|undefined> {
-  const file=await localEnvironmentPath(configDir,root);
+  const file=await localEnvironmentPath(configDir,root,true);if(!file)return undefined;
   try {
     const stat=await fs.lstat(file);if(stat.isSymbolicLink()||!stat.isFile())throw Error('本机环境配置不是普通文件');
     const value:unknown=JSON.parse(await fs.readFile(file,'utf8'));
@@ -61,7 +64,7 @@ export async function readLocalEnvironment(configDir:string,root:string):Promise
   } catch(error) {if(error instanceof Error && 'code' in error && error.code==='ENOENT')return undefined;throw error;}
 }
 export async function writeLocalEnvironment(configDir:string,root:string,name:string) {
-  environmentIdentity({name});const file=await localEnvironmentPath(configDir,root),dir=path.dirname(file);
+  environmentIdentity({name});const file=await localEnvironmentPath(configDir,root);if(!file)throw Error('本机环境配置路径无效');const dir=path.dirname(file);
   await fs.mkdir(dir,{recursive:true});
   if(await localEnvironmentPath(configDir,root)!==file || (await fs.lstat(dir)).isSymbolicLink())throw Error('本机环境配置目录不安全');
   try {const stat=await fs.lstat(file);if(stat.isSymbolicLink()||!stat.isFile())throw Error('本机环境配置不是普通文件');}

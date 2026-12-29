@@ -1,5 +1,5 @@
 import { adopt, applyInteractive, bindRemote, declareLocal, manageBatch, mapCli, remove as removeSkill, saveManifest, share, syncCliGroup, syncLarkState, observeLarkCli, linkedCliVersion } from './skillmgr.mjs';
-import { exportBackup, createBackup, removeBackup, markVersionBackupComplete } from './backups.mjs';
+import { exportBackup, createBackup, removeBackup, markVersionBackupComplete, backupExists } from './backups.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -514,10 +514,10 @@ test('copy removal and cancellation preserve unrelated data and save a backup', 
   assert.equal(await fs.readFile(path.join(root,'skill-manager','manifest.json'),'utf8'),before);
   await remove(root,'codex','demo',{apply:true,confirm:async()=>true});
   await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});
-  const dirs=await fs.readdir(path.join(root,'skill-manager','backups')); assert.equal(dirs.length,1);
-  const backup=path.join(root,'skill-manager','backups',dirs[0]);
+  const {listBackups}=await import('./backups.mjs');
+  const backups=await listBackups(root); assert.equal(backups.length,1);
   const restored=path.join(root,'restored-backup');
-  await exportBackup(root,path.basename(backup),restored,{apply:true});
+  await exportBackup(root,backups[0].name,restored,{apply:true});
   assert.match(await fs.readFile(path.join(restored,'item-1','SKILL.md'),'utf8'),/version one/);
   assert.equal(await fs.readFile(path.join(restored,'manifest.json'),'utf8'),JSON.stringify(JSON.parse(before),null,2)+'\n');
 });
@@ -958,9 +958,9 @@ test('shared updates retain two versions and prune expired unreferenced versions
     if(number===3){assert.ok(preview.retention.versions.includes(path.basename(versions[0])));assert.ok(preview.retention.backups.includes(path.basename(firstBackup)));}
     if(number===4){
       assert.ok(preview.retention.backups.includes(path.basename(secondBackup)));
-      const syncFs=await import('node:fs'),index=path.join(secondBackup,'backup-index.json'),bytes=await fs.readFile(index,'utf8');
+      const syncFs=await import('node:fs'),index=path.join(root,'skill-manager','backups','backup-info.json'),bytes=await fs.readFile(index,'utf8');
       await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,review:()=>{
-        const changed=JSON.parse(bytes);changed.rootMtimeMs+=1;syncFs.writeFileSync(index,JSON.stringify(changed));
+        const changed=JSON.parse(bytes);changed.records[path.basename(secondBackup)].stored.index.rootMtimeMs+=1;syncFs.writeFileSync(index,JSON.stringify(changed));
       }}),/备份在预览后发生变化/);
       await fs.writeFile(index,bytes);
     }
@@ -973,8 +973,8 @@ test('shared updates retain two versions and prune expired unreferenced versions
   await assert.rejects(fs.lstat(versions[1]),{code:'ENOENT'});
   assert.ok((await fs.lstat(versions[2])).isDirectory());
   assert.ok((await fs.lstat(versions[3])).isDirectory());
-  assert.ok(firstBackup);await assert.rejects(fs.lstat(firstBackup),{code:'ENOENT'});
-  assert.ok(secondBackup);await assert.rejects(fs.lstat(secondBackup),{code:'ENOENT'});
+  assert.ok(firstBackup);assert.equal(await backupExists(root,path.basename(firstBackup)),false);
+  assert.ok(secondBackup);assert.equal(await backupExists(root,path.basename(secondBackup)),false);
 });
 
 test('retention never deletes modified old shared content',async t=>{
@@ -1049,7 +1049,7 @@ test('a multi-skill backup protects every linked version until the entire backup
     await manageBatch(root,'update','demo',['codex'],opts);
   }
   assert.ok((await fs.lstat(old)).isDirectory());
-  assert.ok((await fs.lstat(backup)).isDirectory());
+  assert.equal(await backupExists(root,path.basename(backup)),true);
   const revised=await readManifest(root);delete revised.entries.claude.other;delete revised.groups![otherKey];await saveManifest(root,revised);
   number=4;dir=path.join(base,'multi-version-4');await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' version 4');
   const preview=await manageBatch(root,'update','demo',['codex'],{...opts,apply:false});
@@ -1057,7 +1057,7 @@ test('a multi-skill backup protects every linked version until the entire backup
   assert.ok(preview.retention.backups.includes(path.basename(backup)));
   await manageBatch(root,'update','demo',['codex'],opts);
   await assert.rejects(fs.lstat(old),{code:'ENOENT'});
-  await assert.rejects(fs.lstat(backup),{code:'ENOENT'});
+  assert.equal(await backupExists(root,path.basename(backup)),false);
 });
 
 test('an update expires its own backup when its old referenced version expires',async t=>{
@@ -1082,7 +1082,7 @@ test('an update expires its own backup when its old referenced version expires',
   assert.equal('backupExpired' in result && result.backupExpired,true);
   await assert.rejects(fs.lstat(old),{code:'ENOENT'});
   assert.ok('backup' in result);
-  await assert.rejects(fs.lstat(result.backup),{code:'ENOENT'});
+  assert.equal(await backupExists(root,path.basename(result.backup)),false);
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version 3/);
   assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version 4/);
 });
@@ -1728,7 +1728,7 @@ test('CLI help describes command-specific options and aliases', async () => {
   const lines = stdout.split(/\r?\n/);
   const commands = ['list','check','diff','find','agents','detect','targets','init','target',
     'add-source','install','update','remove','purge','adopt','share','local','bind','sync lark',
-    'map-cli','sync-cli','envs','migrate','env-import','abandon','backups','backup-compact',
+    'map-cli','sync-cli','envs','migrate','env-import','abandon','backups',
     'backup-export','backup-rm','backup-gc'];
   for (const command of commands) {
     assert.match(stdout,new RegExp('sm '+command+'(?=\\s|$)'), 'missing help for '+command);
@@ -1772,7 +1772,7 @@ test('help entry points are command-specific, read-only and reject unknown comma
   assert.equal((await run(['help'])).stdout,general);
   const commands = ['list','check','diff','find','agents','detect','targets','init','target',
     'add-source','install','update','remove','purge','adopt','share','local','bind','sync',
-    'map-cli','sync-cli','envs','migrate','env-import','abandon','backups','backup-compact',
+    'map-cli','sync-cli','envs','migrate','env-import','abandon','backups',
     'backup-export','backup-rm','backup-gc','ls','add','c','up','rm'];
   for (const command of commands) {
     const long = (await run([command,'--help'])).stdout;

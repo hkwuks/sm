@@ -21,6 +21,7 @@ test('local environment choices persist independently by root and configuration 
   assert.equal(await readLocalEnvironment(one,rootA),'home');
   await assert.rejects(writeLocalEnvironment(one,rootA,'../bad'),/无效/);
   await assert.rejects(writeLocalEnvironment(path.join(rootA,'config'),rootA,'office'),/共享根目录/);
+  assert.equal(await readLocalEnvironment(path.join(rootA,'config'),rootA),undefined);
 });
 
 test('local environment storage refuses an environments directory linked into the shared root',async t=>{

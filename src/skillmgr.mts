@@ -19,7 +19,7 @@ import type {LarkCliInfo} from './lark-cli.mjs';
 export {observeLarkCli} from './lark-cli.mjs';
 import { captureLarkStateFile, larkStatePath, planLarkState, writeLarkStateFile, restoreLarkStateFile } from './lark-state.mjs';
 import type { CliInstallation, CliRelease, CliPackageOps } from './cli-packages.mjs';
-import { createBackup, listBackups, exportBackup, compactBackups, removeBackup, garbageCollectBackups, stageVersionBackups, markVersionBackupComplete, planVersionBackups, protectedBackupTargets, versionBackupAssociations } from './backups.mjs';
+import { createBackup, listBackups, backupExists, exportBackup, removeBackup, garbageCollectBackups, stageVersionBackups, markVersionBackupComplete, planVersionBackups, protectedBackupTargets, versionBackupAssociations, migrateVerifiedBackups } from './backups.mjs';
 import { belongsToPlatform, environmentIdentity, migrateEnvironmentManifest, migrateSystemEnvironments, expiredSharedVersions, readLocalEnvironment, writeLocalEnvironment } from './environments.mjs';
 import type { EnvironmentManifest } from './environments.mjs';
 
@@ -1894,7 +1894,7 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
         await applyLinkedVersion(linked,ops,async verifyCliVersion=>{await verify();await applyPathChanges(root,original,next,operations,backup,opts,verifyCliVersion,lark?.effect);},verify);
       }
       await pruneAfterUpdate(root,names,backup,retention,log);
-      const keptBackup=Boolean(await statSafe(backup));log(keptBackup?'备份: '+backup:'本次过期版本备份已清理');
+      const keptBackup=await backupExists(root,path.basename(backup));log(keptBackup?'备份: '+backup:'本次过期版本备份已清理');
       return {...result,backup,...(!keptBackup?{backupExpired:true}:{})};
     } finally { await fs.rm(temp,{recursive:true,force:true}); }
   };
@@ -2370,7 +2370,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       else await applyPathChanges(root,original,next,operations,backup,opts,currentMapping ? async()=>verifyCli({source:currentMapping.source,ref:currentMapping.ref,cli:{name:currentMapping.bin,version:currentMapping.version},baseline:null},opts.getVersion) : undefined,lark?.effect);
       if(action==='update')await pruneAfterUpdate(root,[name],backup,retention,log);
       else if(associatedVersions.length)try {await markVersionBackupComplete(root,backup);} catch(error) {log('保留无法标记的备份: '+errorMessage(error));}
-      const keptBackup=Boolean(await statSafe(backup));log(keptBackup?'备份: '+backup:'本次过期版本备份已清理');
+      const keptBackup=await backupExists(root,path.basename(backup));log(keptBackup?'备份: '+backup:'本次过期版本备份已清理');
       return {...result,backup,...(!keptBackup?{backupExpired:true}:{})};
     } finally { await fs.rm(stageDirectory,{recursive:true,force:true}).catch(error=>log('暂存目录清理失败: '+errorMessage(error))); }
   };
@@ -2769,7 +2769,7 @@ type Arguments = ReturnType<typeof parseCommand>;
 const aliases: Record<string,string> = {ls:'list', add:'add-source', c:'check', up:'update', rm:'remove'};
 const cliAction = (action = '') => Object.hasOwn(aliases, action) ? aliases[action] : action;
 type ChangeRun = (options: ChangeOptions) => Promise<unknown>;
-const changeActions = new Set(['sync','init','target','add-source','install','update','remove','purge','adopt','share','local','bind','map-cli','sync-cli','backup-compact','backup-export','backup-rm','backup-gc','migrate','env-import','abandon','env-use']);
+const changeActions = new Set(['sync','init','target','add-source','install','update','remove','purge','adopt','share','local','bind','map-cli','sync-cli','backup-export','backup-rm','backup-gc','backup-migrate','migrate','env-import','abandon','env-use']);
 type PlanStatus = 'preview' | 'no-change' | 'blocked';
 interface Approval {
   digest: string;
@@ -2864,12 +2864,12 @@ async function mutation({values, positionals}: Arguments): Promise<ChangeRun> {
     if(values.agent || values.path || values.scope || values.project || values.ref || values.mode || values.cli || values['cli-version']) throw Error('迁移命令包含不适用的参数');
     return bindRoot(opts=>migrateManifest(root,opts));
   }
-  if (['backup-gc','backup-rm','backup-compact','backup-export'].includes(action)) {
+  if (['backup-gc','backup-rm','backup-export','backup-migrate'].includes(action)) {
     if (values.agent || values.ref || values.source || values.package || values.bin || values.cli || values['cli-version'] || values.scope || values.project || values.mode || values['preserve-local'] || values['replace-local'] || values.takeover || values['with-cli'] || values['baseline-ref']) throw Error('备份命令包含不适用的参数');
     if (action !== 'backup-export' && values.path !== undefined) throw Error('--path 仅用于备份导出');
     if (action === 'backup-gc' && positionals.length === 1) return bindRoot(opts => opts.apply ? withLock(root,()=>garbageCollectBackups(root,opts)) : garbageCollectBackups(root,opts));
+    if (action === 'backup-migrate' && positionals.length === 1) return bindRoot(opts => opts.apply ? withLock(root,()=>migrateVerifiedBackups(root,opts)) : migrateVerifiedBackups(root,opts));
     if (action === 'backup-rm' && name && positionals.length === 2) return bindRoot(opts => opts.apply ? withLock(root,()=>removeBackup(root,name,opts)) : removeBackup(root,name,opts));
-    if (action === 'backup-compact' && positionals.length === 1) return bindRoot(opts => opts.apply ? withLock(root,()=>compactBackups(root,opts)) : compactBackups(root,opts));
     if (action === 'backup-export' && name && positionals.length === 2 && values.path) return bindRoot(opts => opts.apply ? withLock(root,()=>exportBackup(root,name,values.path!,opts)) : exportBackup(root,name,values.path!,opts));
     throw Error('备份命令参数错误');
   }
@@ -3076,7 +3076,7 @@ const usage = [
   'sm envs | sm env-use NAME | sm migrate',
   'sm env-import AGENT [--path PATH]',
   'sm abandon AGENT [--in ENVIRONMENT|unassigned]',
-  'sm backups | sm backup-compact',
+  'sm backups | sm backup-migrate',
   'sm backup-export NAME --path DIRECTORY',
   'sm backup-rm NAME | sm backup-gc',
   '别名：ls = list，add = add-source，c = check，up = update，rm = remove',
@@ -3114,7 +3114,7 @@ const commandHelp: Record<string,{description:string;example:string}> = {
   'env-import': {description: '将未归属的旧 Agent 导入当前环境', example: 'sm env-import codex --path /absolute/path --json'},
   'abandon': {description: '停止管理 Agent 并尽可能保留安装内容', example: 'sm abandon codex --json'},
   'backups': {description: '列出备份记录', example: 'sm backups --json'},
-  'backup-compact': {description: '整理旧版备份并去重', example: 'sm backup-compact --json'},
+  'backup-migrate': {description: '预览可安全迁移的旧备份', example: 'sm backup-migrate --json'},
   'backup-export': {description: '将一份备份导出到新目录', example: 'sm backup-export BACKUP_NAME --path /absolute/new-directory --json'},
   'backup-rm': {description: '删除指定备份记录', example: 'sm backup-rm BACKUP_NAME --json'},
   'backup-gc': {description: '清理无引用的备份对象', example: 'sm backup-gc --json'},
@@ -3236,7 +3236,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
     const local=await readLocalEnvironment(path.dirname(configFile()),root);
     if(local!==undefined)process.env.SKM_ENV=local;
   }
-  if (changeActions.has(action) && (name || ['init','backup-compact','backup-gc','migrate'].includes(action) || values.json || values.apply)) return runDirect(command,args);
+  if (changeActions.has(action) && (name || ['init','backup-gc','backup-migrate','migrate'].includes(action) || values.json || values.apply)) return runDirect(command,args);
   if (values.source !== undefined || values['baseline-ref'] !== undefined || values.expect !== undefined) throw Error('参数仅用于相应的写入命令');
   const emit = (data: unknown) => output(JSON.stringify({schema:1,action,data}));
   if (action === 'find' && name) {
