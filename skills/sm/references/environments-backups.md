@@ -1,6 +1,7 @@
 # Environments and backups
 
 - Use `sm envs --json` to inspect environment-scoped agents. Defaults identify Windows, WSL and Linux, not machines. Do not infer that an agent is installed in another environment.
+- Use `sm env-use NAME --json` to preview a persistent local environment selection; apply the exact preview using `--apply --expect PLAN_ID --json`. The local selection is scoped to the shared root and stored outside it. A temporary `--env` or `SKM_ENV` takes priority.
 
 - For a version 1 or hostname-based state root, preview `sm migrate --json`; migration backs up the full manifest. Version 1 migration retains foreign or unknown agents as unassigned; conflicting system registrations stop without overwriting. Use `sm env-import AGENT --path ABSOLUTE_PATH --json` to preview importing one without changing skill files.
 
@@ -11,7 +12,7 @@
 ## Backups
 
 - Use `sm backups --json` to list backup records. To inspect or recover files, preview `sm backup-export NAME --path ABSOLUTE_NEW_DIRECTORY --json` and apply the approved operation. Export verifies content hashes and recreates the original backup files; it does not overwrite existing destinations.
-- `sm backup-compact --json` previews conversion of legacy backups to verified, compressed, content-deduplicated records. Apply only when the user requests it. Each record remains separately recoverable.
+- `sm backup-migrate --json` previews verified conversion of supported old compressed backups. Preserve and report records that cannot be safely classified. New backups do not use compression.
 - Use `sm backup-rm NAME --json` to preview removing a specific backup record. Use `sm backup-gc --json` separately to preview removal of unreferenced objects; never remove objects still referenced by another record. Update backups follow the old versions they save; failed and unidentified backups and their linked targets remain. If the current backup expires immediately, the result reports `backupExpired`.
 
-- On Windows, compaction skips legacy backups with NTFS alternate data streams; do not delete or export them through a format that drops those streams.
+- On Windows, migration refuses legacy backups with NTFS alternate data streams; do not delete or export them through a format that drops those streams.

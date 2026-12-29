@@ -143,3 +143,11 @@
 - Goal: 修复 PR 27 Ubuntu 环境因其他机器旧登记阻断本地配置
 - Task: `TaskFlowDocs/achieved/2026-12-26-ubuntu-legacy-env/`
 - Next action: None — completed and archived.
+
+## 本机持久选择环境并将备份统一存入 store，按两版集中管理
+
+- ID: TF-20261229-676fe0
+- Status: done
+- Goal: 本机持久选择环境并将备份统一存入 store，按两版集中管理版本与备份记录
+- Task: `TaskFlowDocs/achieved/2026-12-29-local-env-store-backups/`
+- Next action: None — completed and archived.

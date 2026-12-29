@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {environmentIdentity,migrateEnvironmentManifest,migrateSystemEnvironments,expiredSharedVersions} from './environments.mjs';
+import {environmentIdentity,migrateEnvironmentManifest,migrateSystemEnvironments,expiredSharedVersions,readLocalEnvironment,writeLocalEnvironment} from './environments.mjs';
 import type {Manifest} from './types.mjs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,6 +8,51 @@ import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+
+test('local environment choices persist independently by root and configuration directory',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-local-env-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const one=path.join(base,'one'),two=path.join(base,'two'),rootA=path.join(base,'shared-a'),rootB=path.join(base,'shared-b');
+  assert.equal(await readLocalEnvironment(one,rootA),undefined);
+  await writeLocalEnvironment(one,rootA,'office');
+  assert.equal(await readLocalEnvironment(one,rootA),'office');
+  assert.equal(await readLocalEnvironment(two,rootA),undefined);
+  assert.equal(await readLocalEnvironment(one,rootB),undefined);
+  await writeLocalEnvironment(one,rootA,'home');
+  assert.equal(await readLocalEnvironment(one,rootA),'home');
+  await assert.rejects(writeLocalEnvironment(one,rootA,'../bad'),/无效/);
+  await assert.rejects(writeLocalEnvironment(path.join(rootA,'config'),rootA,'office'),/共享根目录/);
+  assert.equal(await readLocalEnvironment(path.join(rootA,'config'),rootA),undefined);
+});
+
+test('local environment storage refuses an environments directory linked into the shared root',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-link-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'local');
+  await fs.mkdir(root);await fs.mkdir(config);
+  await fs.symlink(root,path.join(config,'environments'),process.platform==='win32'?'junction':'dir');
+  await assert.rejects(readLocalEnvironment(config,root),/不安全|共享根目录/);
+  await assert.rejects(writeLocalEnvironment(config,root,'office'),/不安全|共享根目录/);
+});
+
+test('CLI persists selected environment and allows a one-command override',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-cli-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const root=path.join(base,'shared'),config=path.join(base,'config');await fs.mkdir(root);
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const env:NodeJS.ProcessEnv={...process.env,SKILLMGR_CONFIG_HOME:config};delete env.SKM_ENV;
+  const call=async(args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--json'],{env})).stdout);
+  const initial=await call(['envs']);assert.equal(initial.data.active.name,environmentIdentity().name);
+  const preview=await call(['env-use','office']);assert.equal(preview.status,'preview');
+  assert.equal((await call(['env-use','office','--apply','--expect',preview.planId])).status,'applied');
+  assert.equal((await call(['envs'])).data.active.name,'office');
+  assert.equal((await call(['envs','--env','temporary'])).data.active.name,'temporary');
+  assert.equal((await call(['envs'])).data.active.name,'office');
+  const envOverride={...env,SKM_ENV:'override'};
+  const result=JSON.parse((await exec(process.execPath,[cli,'envs','--root',root,'--json'],{env:envOverride})).stdout);
+  assert.equal(result.data.active.name,'override');
+  const priority=JSON.parse((await exec(process.execPath,[cli,'envs','--env','once','--root',root,'--json'],{env:envOverride})).stdout);
+  assert.equal(priority.data.active.name,'once');
+  await assert.rejects(call(['env-use','other','--source','unexpected']));
+  assert.equal((await call(['envs'])).data.active.name,'office');
+});
 
 test('retention keeps two newest, all references, and unidentified history',()=>{
   const group=(n:number)=>({directory:'demo-'+n,commit:String(n),baseline:null,skill:'demo',sequence:n});

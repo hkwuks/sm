@@ -74,6 +74,8 @@ sm target codex --path 'D:\NewSkills\codex\skills' --apply
 
 Windows、WSL 和 Linux 分别记录 Agent 目标、已安装条目及 CLI 绑定。默认环境按操作系统识别，不绑定机器或 WSL 发行版。同一状态根目录下的环境共用来源信息和共享存储；一侧存在的 Agent 不会自动出现在另一侧。Git 同步由用户自行维护。
 
+运行 `sm env-use NAME --json` 预览持久化本机环境选择；使用 `--apply --expect PLAN_ID --json` 应用预览，或在终端使用 `--apply` 确认。标记保存在共享根目录之外的本机用户配置中，按状态根目录分别管理。优先级依次为 `--env`、`SKM_ENV`、本机选择；均未设置时按系统自动选择。
+
 ```powershell
 sm envs --json
 sm migrate --json                              # 预览旧版清单迁移
@@ -113,7 +115,7 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 | `sm envs` / `sm migrate` / `sm env-import AGENT [--path PATH]` | 查看环境 / 迁移旧版清单 / 导入未归属的 Agent |
 | `sm abandon AGENT [--in ENVIRONMENT\|unassigned]` | 停止管理 Agent，尽可能保留已安装文件 |
 | `sm backups` / `sm backup-export NAME --path DIRECTORY` | 列出备份 / 将一份备份导出到新目录 |
-| `sm backup-compact` / `sm backup-rm NAME` / `sm backup-gc` | 整理旧备份 / 删除记录 / 清理无引用对象 |
+| `sm backup-migrate` / `sm backup-rm NAME` / `sm backup-gc` | 迁移已核验的旧备份 / 删除记录 / 清理无引用对象 |
 | `sm map-cli NAME --source SOURCE --package PACKAGE --bin BIN --cli-version VERSION --ref REF` | 登记已核实的 CLI 与 skill 版本映射 |
 | `sm sync-cli BIN --source SOURCE --package PACKAGE --agent AGENTS --cli-version VERSION --ref REF [--replace-local]` | 联动同步 CLI 与其已登记的共享 skill |
 | `sm sync lark` | 校对并修复已管理 Lark skill 的本地状态 |
@@ -193,17 +195,17 @@ sm sync-cli lark-cli --source larksuite/cli --package '@larksuite/cli' --agent '
 
 ## 备份
 
-sm 将备份文件内容压缩并按 SHA-256 去重；每次操作保留独立记录。每份备份的 `backup-index.json` 可查看文件路径；可以将原始的 `manifest.json`、`paths.json` 和文件导出到新的目录。文件权限和修改时间会在平台支持时恢复；原始创建时间记录在索引中，跨平台导出不一定能设置该时间。
+sm 将 skill 版本保留在 `skill-manager/store/`，恢复信息集中保存在 `skill-manager/backups/backup-info.json`，不再为新备份创建压缩包。通过备份编号可将原始的 `manifest.json`、`paths.json` 和文件导出到新目录。文件权限和修改时间会在平台支持时恢复；原始创建时间记录在索引中，跨平台导出不一定能设置该时间。
 
 ```powershell
 sm backups --json
 sm backup-export BACKUP_NAME --path 'D:\backup-export' --json
-sm backup-compact --json
+sm backup-migrate --json
 sm backup-rm BACKUP_NAME --json
 sm backup-gc --json
 ```
 
-`backup-compact` 逐份校验并整理旧备份；整理后可通过导出查看原文件。`backup-rm` 只移除指定备份记录；`backup-gc` 会核对所有记录，另行预览并清理无引用的内容。更新备份关联其保存的旧版本；更新成功后，仅关联过期版本的备份和因此新产生的无引用备份对象会被清理。如果本次操作备份也已过期，结果会标记 `backupExpired`。无法归属的旧备份及失败操作备份继续保留，其链接目标也受保护。中断可能留下 `.sm-backup-*`、`.sm-compact-*`、`.sm-old-*`、`.sm-remove-*`、`.sm-expired-*` 或 `.sm-retention-*`，应先检查再处理。
+`backup-migrate` 预览并校验旧压缩备份，迁移可安全处理的记录，新备份不再压缩。无法安全归属的记录会报告并保留。`backup-rm` 只移除指定备份记录；`backup-gc` 核对全部记录后另行预览并清理无引用的旧对象。更新备份关联其版本；被引用、被修改、失败和无法归属的数据继续受保护。迁移或清理中断可能留下暂存项，应先检查再处理。
 
 ## 关联 CLI 的技能
 
@@ -252,7 +254,7 @@ sm 核对 PATH 上实际提供命令的全局 npm、pnpm、Yarn Classic（v1）�
 
 ## 数据保护与恢复
 
-sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写入，写入失败时会尝试恢复旧目录。批量变更和迁移会将原清单、路径、链接目标和目录内容备份到 `skill-manager/backups/`，其中可能包含私人数据。进程崩溃或断电可能留下 `.skillmgr-old-*`、`.skillmgr-new-*`、`.sm-old-*`、`.sm-new-*`、`.sm-rm-*`、`.sm-move-*`、`.sm-batch-*` 或 `.skillmgr-lock`：先确认没有操作运行，再检查备份与保留路径并决定如何恢复。系统目录、插件缓存和未登记的 skill 不会被自动接管。不要把来源凭据写入 URL。
+sm 不会遍历 skill 内的符号链接或 junction；目录锁防止并发写入，写入失败时会尝试恢复旧目录。批量变更和迁移将恢复信息保存在 `skill-manager/backups/`，skill 内容保留在 `skill-manager/store/`；其中可能包含私人数据。进程崩溃或断电可能留下 `.skillmgr-old-*`、`.skillmgr-new-*`、`.sm-old-*`、`.sm-new-*`、`.sm-rm-*`、`.sm-move-*`、`.sm-batch-*` 或 `.skillmgr-lock`：先确认没有操作运行，再检查备份与保留路径并决定如何恢复。系统目录、插件缓存和未登记的 skill 不会被自动接管。不要把来源凭据写入 URL。
 
 ## Agent skill
 

@@ -74,6 +74,8 @@ New targets default to each Agent’s user directory: Codex `~/.codex/skills`, C
 
 Windows, WSL and Linux have separate Agent targets, installed entries and CLI bindings. The default environment is based on the operating system, not the machine or WSL distribution. Sources and the shared store are common to environments in the same state root. An Agent present in one environment is not automatically installed in another. Git synchronization is managed by the user.
 
+Use `sm env-use NAME --json` to preview a persistent local selection, then apply it with `--apply --expect PLAN_ID --json` or confirm `--apply` interactively. The selection is stored in the local user configuration outside the shared root and scoped to that root. Selection priority is `--env`, `SKM_ENV`, the local selection, then the system default.
+
 ```sh
 sm envs --json
 sm migrate --json                         # preview a version 1 manifest migration
@@ -113,7 +115,7 @@ The table covers every command. `NAME` is a skill name, `SOURCE` is a source, an
 | `sm envs` / `sm migrate` / `sm env-import AGENT [--path PATH]` | Inspect environments / migrate a version 1 manifest / import an unassigned agent |
 | `sm abandon AGENT [--in ENVIRONMENT\|unassigned]` | Stop managing an agent while preserving installed files where possible |
 | `sm backups` / `sm backup-export NAME --path DIRECTORY` | List backups / export one into a new directory |
-| `sm backup-compact` / `sm backup-rm NAME` / `sm backup-gc` | Compact legacy backups / remove a record / collect unreferenced objects |
+| `sm backup-migrate` / `sm backup-rm NAME` / `sm backup-gc` | Migrate verified legacy backups / remove a record / collect unreferenced objects |
 | `sm map-cli NAME --source SOURCE --package PACKAGE --bin BIN --cli-version VERSION --ref REF` | Register a verified CLI-to-skill version mapping |
 | `sm sync-cli BIN --source SOURCE --package PACKAGE --agent AGENTS --cli-version VERSION --ref REF [--replace-local]` | Synchronize a CLI and its registered shared skills |
 | `sm sync lark` | Reconcile the local status of managed Lark skills |
@@ -193,17 +195,17 @@ sm sync-cli lark-cli --source larksuite/cli --package @larksuite/cli --agent 'co
 
 ## Backups
 
-sm stores backup file contents as compressed, SHA-256-verified objects shared across independent backup records. Backup names and file paths remain readable in each `backup-index.json`; the original `manifest.json`, `paths.json` and files can be materialized into a new directory. File permissions and modification times are restored where supported. Original creation times are recorded in the index; portable export cannot set them on every platform.
+sm retains skill versions in `skill-manager/store/` and consolidates recovery information in `skill-manager/backups/backup-info.json`; new backups are not compressed. Use a backup name to export the original `manifest.json`, `paths.json` and files to a new directory. File permissions and modification times are restored where supported. Original creation times are recorded in the index; portable export cannot set them on every platform.
 
 ```sh
 sm backups --json
 sm backup-export BACKUP_NAME --path /absolute/new-directory --json
-sm backup-compact --json
+sm backup-migrate --json
 sm backup-rm BACKUP_NAME --json
 sm backup-gc --json
 ```
 
-`backup-compact` verifies and converts legacy backup directories one by one. Export an optimized record to inspect its original files. `backup-rm` removes only the selected record; `backup-gc` separately previews and removes unreferenced content after checking all records. Update backups are associated with the versions they back up; after success, backups associated only with expired versions are removed and newly unreferenced backup objects are collected. If the current operation's backup also expires, the result reports `backupExpired`. Unclassified and unsuccessful-operation backups remain, and their linked targets are protected. Interrupted operations may leave `.sm-backup-*`, `.sm-compact-*`, `.sm-old-*`, `.sm-remove-*`, `.sm-expired-*` or `.sm-retention-*` for inspection; do not discard them without checking.
+`backup-migrate` previews verified old compressed records and migrates supported records without compressing new backups. Records that cannot be safely classified are reported and retained. `backup-rm` removes only the selected record; `backup-gc` separately previews and removes unreferenced legacy objects after checking all records. Update backups are associated with their versions; referenced, modified, failed and unclassified data remain protected. Interrupted migration or cleanup leaves temporary entries for inspection; do not discard them without checking.
 
 ## Skills tied to a CLI
 
@@ -252,7 +254,7 @@ sm checks the global npm, pnpm, Yarn Classic (v1), or Bun package providing the 
 
 ## Data protection and recovery
 
-sm does not traverse symlinks or junctions inside a skill. A directory lock prevents concurrent writes, and failed writes attempt to restore the old directory. Batch changes and migrations save the manifest, original paths, link targets and directory contents under `skill-manager/backups/`; these backups can contain private data. A crash or power loss may leave `.skillmgr-old-*`, `.skillmgr-new-*`, `.sm-old-*`, `.sm-new-*`, `.sm-rm-*`, `.sm-move-*`, `.sm-batch-*`, or `.skillmgr-lock`: first ensure no operation is running, then inspect the backup and retained paths before recovering anything. System directories, plugin caches, and unregistered skills are not automatically taken over. Do not put source credentials in URLs.
+sm does not traverse symlinks or junctions inside a skill. A directory lock prevents concurrent writes, and failed writes attempt to restore the old directory. Batch changes and migrations save recovery information under `skill-manager/backups/` and retain skill contents in `skill-manager/store/`; these can contain private data. A crash or power loss may leave `.skillmgr-old-*`, `.skillmgr-new-*`, `.sm-old-*`, `.sm-new-*`, `.sm-rm-*`, `.sm-move-*`, `.sm-batch-*`, or `.skillmgr-lock`: first ensure no operation is running, then inspect the backup and retained paths before recovering anything. System directories, plugin caches, and unregistered skills are not automatically taken over. Do not put source credentials in URLs.
 
 ## Agent skill
 
