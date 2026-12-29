@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+## 0.0.16 — 2026-12-29
+
 - Persist the local environment list and platform selections inside the ignored shared-root marker, migrating the previous selection once.
 - Keep other platforms' bindings and links unchanged during local declarations and source rebinding; retain older versions until all bound platforms have advanced two versions.
 - Record per-platform skill maintenance, remind after three calendar months without automatically replacing or deleting another platform's version, and retain recoverable backups during explicit shared cleanup.
+
+The repository skill is installed separately and is not included in the npm package. Real WSL host validation remains outstanding. Referenced or modified versions remain protected and can exceed the default retention count.
 
 ## 0.0.15 — 2026-12-29
 
