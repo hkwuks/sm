@@ -1,5 +1,5 @@
 # Store local environment and agent availability next to shared skills without com
-> Task version: v3
+> Task version: v4
 > Status: completed
 
 ## Goal
@@ -31,6 +31,8 @@ Store local environment and agent availability next to shared skills without com
 - Preserve backups and other registrations outside these explicitly requested retention rules.
 - A skill name normally denotes one source and content; do not create alternate per-Agent versions for name collisions. Retain two same-named skills only when the user explicitly requests it, by renaming one.
 
+- Repair a verified managed dangling link when its registered store directory is missing using normal preview, source and CLI checks; do not overwrite changed or unverifiable links.
+
 ## Acceptance Criteria
 
 - The marker survives separate CLI processes and new conversations, and normal Git status/add do not include it.
@@ -41,9 +43,12 @@ Store local environment and agent availability next to shared skills without com
 - Compare a skill and the corresponding installed Agent plugin only when identity and comparable versions are supported by evidence; report match, mismatch, or unknown without blocking skill operations.
 - Preserve CLI version verification and verify the target after synchronization; do not reject a skill update merely because the previously recorded CLI version differs from the actual pre-update version.
 
+- A verified dangling Agent-to-platform-to-registered-store chain can be previewed and safely repaired; reject redirected links, unexpected filesystem errors, concurrent changes and conflicting installations.
+
 ## External Facts
 
-- Depends on external facts: yes
+- Depends on external facts: no
+- Why not: v4 repairs the failure reproduced in `src/skillmgr.mts` and the local filesystem; the v3 links below are historical references.
 - Claude Code exposes installed plugin versions through its plugin list: https://code.claude.com/docs/en/plugins/install
 - Codex plugin cache location does not itself prove enablement; plugin configuration determines enablement: https://developers.openai.com/plugins/build/plugins
 - Codex exposes installed plugin metadata through `codex plugin list --json`: https://github.com/openai/codex/blob/main/codex-rs/cli/src/plugin_cmd.rs

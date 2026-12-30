@@ -729,7 +729,7 @@ function versionKeys(data:Manifest,names:string[],agents:string[]):string[] {
   for(const agent of agents)for(const name of names)if(data.entries[agent]?.[name]?.sharedKey)keys.push(data.entries[agent][name].sharedKey!);
   return keys;
 }
-async function inspectTarget(root: string, name: string, entry: SkillEntry, dest: string): Promise<{kind:'missing' | 'directory' | 'link'; content: Snapshot | null}> {
+async function inspectTarget(root: string, name: string, entry: SkillEntry, dest: string, allowMissingStore=false): Promise<{kind:'missing' | 'directory' | 'link'; content: Snapshot | null}> {
   const info = await statSafe(dest);
   if (!info) return {kind:'missing', content:null};
   if (!info.isSymbolicLink()) return {kind:'directory', content:await snapshot(dest)};
@@ -737,7 +737,21 @@ async function inspectTarget(root: string, name: string, entry: SkillEntry, dest
   const shared = await sharedLocation(root, name, entry);
   let actual, expected;
   try { actual = await fs.realpath(dest); expected = await fs.realpath(shared); }
-  catch { throw Error(`共享链接损坏: ${dest}`); }
+  catch (error) {
+    if (!allowMissingStore) throw Error(`\u5171\u4eab\u94fe\u63a5\u635f\u574f: ${dest}`);
+    if (!missing(error) || await statSafe(shared)) throw error;
+    const storeParent=await assertNoLink(path.dirname(shared));if(!storeParent?.isDirectory())throw Error('Shared store parent is unavailable');
+    const middle=path.join(root,'skill-manager','local',environmentIdentity().name,name);
+    const target=path.resolve(path.dirname(dest),await fs.readlink(dest));
+    if (samePhysical(target,middle)) {
+      for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),path.dirname(middle)]) {
+        const stat=await assertNoLink(parent);if(!stat?.isDirectory())throw Error('Invalid platform link parent: '+parent);
+      }
+      const stat=await statSafe(middle);
+      if(!stat?.isSymbolicLink() || !samePhysical(path.resolve(path.dirname(middle),await fs.readlink(middle)),shared))throw Error('Invalid platform link: '+middle);
+    } else if (!samePhysical(target,shared)) throw Error('Invalid shared link: '+dest);
+    return {kind:'link',content:null};
+  }
   if (!samePhysical(actual, expected)) throw Error(`共享链接目标已改变: ${dest}`);
   return {kind:'link', content:await snapshot(shared)};
 }
@@ -791,7 +805,7 @@ async function linkedRefs(root: string, data: Manifest, name: string, key: strin
     if (entry.sharedDir !== path.basename(canonical)) throw Error('共享目录记录不一致，拒绝操作');
     const dest = await targetPath(root, agent, name), info = await statSafe(dest);
     if (!info?.isSymbolicLink()) continue;
-    const item = await inspectTarget(root, name, entry, dest);
+    const item = await inspectTarget(root, name, entry, dest, true);
     if (item.kind !== 'link') throw Error(`无效共享引用: ${dest}`);
     refs.push({agent, dest});
   }
@@ -806,10 +820,10 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
   const group = data.groups?.[sharedKey];
   if (!group || group.directory !== entry.sharedDir) throw Error('共享目录记录不一致，拒绝操作');
   if (Object.entries(data.groups ?? {}).some(([key, other]) => key !== sharedKey && validSharedDirectory(other.directory) && other.directory.toLowerCase() === group.directory.toLowerCase())) throw Error('共享目录被多个来源占用，拒绝操作');
-  const stored = await snapshot(canonical), before = await inspectTarget(root, name, entry, dest);
+  const stored = await snapshot(canonical), before = await inspectTarget(root, name, entry, dest, true);
   const middle=path.join(root,'skill-manager','local',environmentIdentity().name,name);
   const platformLink=before.kind==='link' && samePhysical(path.resolve(path.dirname(dest),await fs.readlink(dest)),middle);
-  const storeConflict = stored === null ? group.baseline !== null : group.baseline === null || !sameSkillContent(stored, group.baseline);
+  const storeConflict = stored === null ? before.kind !== 'link' && group.baseline !== null : group.baseline === null || !sameSkillContent(stored, group.baseline);
   const targetConflict = before.kind === 'directory' && (entry.baseline === null || !sameSkillContent(before.content, entry.baseline));
   const refs = await linkedRefs(root, data, name, sharedKey, canonical);
   return inStage(entry, name, async ({dir, commit}) => {
@@ -820,7 +834,7 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
     log(`更新影响的已登记 Agent: ${affected.join(', ')}`);
     const peers = await reportDestinationPeers(root,data,agent,name,log);
     await showDiff(dest, dir, before.content, remote, opts.details !== false, log);
-    if(!sameSkillContent(stored,remote)) await protectForeignSharedWrite(root,sharedKey,log);
+    if(!sameSkillContent(stored,remote) && !(stored===null && sameSkillContent(remote,group.baseline))) await protectForeignSharedWrite(root,sharedKey,log);
     if (entry.localChanges && !opts.replaceLocal) throw Error('保留的本地差异尚未解决，拒绝覆盖；如要用上游内容替换，请预览 --replace-local');
     if (storeConflict || targetConflict) {
       const baseline = storeConflict ? group.baseline : entry.baseline;
@@ -852,7 +866,7 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
     for(const ref of refs){const current=next.entries[ref.agent][name];current.baseline=remote;current.commit=commit;delete current.localChanges;delete current.upstreamBaseline;}
     const operations=[...effects.values()];
     const backup=await backupState(root,original,operations.map(item=>item.dest),'update-'+name,[],[sharedKey]);
-    const now=await inspectTarget(root,name,entry,dest),nowRefs=await linkedRefs(root,data,name,sharedKey,canonical);
+    const now=await inspectTarget(root,name,entry,dest,true),nowRefs=await linkedRefs(root,data,name,sharedKey,canonical);
     if(!same(await snapshot(dir),remote) || !same(await snapshot(canonical),stored) || now.kind!==before.kind || !same(now.content,before.content) || !same(nowRefs,refs))throw Error('Files changed during preview');
     await ensureNoCollision(root,data,agent,name,entry);
     for(const ref of refs)await protectExternal(root,data,ref.agent,name);
@@ -1727,7 +1741,14 @@ async function schedulePlatformSharedLink(root:string,original:Manifest,_selecte
     const stat=await assertNoLink(parent);if(!stat?.isDirectory())throw Error('Local platform directory is unavailable: '+parent);
   }
   const existing=await observe(middle),previous=getEntry(original,agent,name);
-  if(existing.kind!=='link' || !previous || !samePhysical(await fs.realpath(middle),await fs.realpath(await sharedLocation(root,name,previous))))throw Error('Local platform link changed: '+middle);
+  if(existing.kind!=='link' || !previous)throw Error('Local platform link changed: '+middle);
+  const oldStore=await sharedLocation(root,name,previous);
+  if(await statSafe(oldStore)) {
+    if(!samePhysical(await fs.realpath(middle),await fs.realpath(oldStore)))throw Error('Local platform link changed: '+middle);
+  } else {
+    await inspectTarget(root,name,previous,dest,true);
+    if(!samePhysical(path.resolve(path.dirname(middle),existing.target),oldStore))throw Error('Local platform link changed: '+middle);
+  }
   await schedule(middle,{kind:'link',target:canonical});
 }
 
@@ -2006,18 +2027,21 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
           }
         }
         const stored=await pathState(canonical);
-        if (!group || stored.kind !== 'directory' || !sameSkillContent(stored.content,group.baseline)) throw Error('共享内容缺失或已被改动: '+name);
+        if (!group || (stored.kind!=='missing' && (stored.kind!=='directory' || !sameSkillContent(stored.content,group.baseline)))) throw Error('\u5171\u4eab\u5185\u5bb9\u7f3a\u5931\u6216\u5df2\u88ab\u6539\u52a8: '+name);
+        const oldContent=stored.kind==='directory'?stored.content:null;
         const remoteDir=path.join(loaded.directory,name), remote=await snapshot(remoteDir);
         if (!remote || !(await statSafe(path.join(remoteDir,'SKILL.md')))?.isFile()) throw Error('上游未包含 skill: '+name);
         await verifyDeclaredCli(sourceEntry,[remoteDir,canonical]);
         const agentsForName:string[]=[];
         for (const {agent,entry} of items) {
-          if (entry.sharedKey!==first.sharedKey || entry.sharedDir!==first.sharedDir || !sameSkillContent(entry.baseline,stored.content)) throw Error('共享引用基线不一致: '+agent+'/'+name);
+          if (entry.sharedKey!==first.sharedKey || entry.sharedDir!==first.sharedDir || !sameSkillContent(entry.baseline,stored.kind==='missing'?group.baseline:oldContent)) throw Error('共享引用基线不一致: '+agent+'/'+name);
           await protectExternal(root,original,agent,name);
           const peers=await sameDestinationPeers(root,original,agent,name);
           if(peers.some(peer=>getEntry(original,peer,name) && !selected.includes(peer)))throw Error('未选中的 Agent 使用相同目标目录，不能独立更新');
           const dest=await targetPath(root,agent,name), state=await pathState(dest);
-          if (state.kind !== 'link' || !samePhysical(await fs.realpath(dest),canonical)) throw Error('共享链接异常: '+dest);
+          const middle=path.join(root,'skill-manager','local',environmentIdentity().name,name);
+          if(state.kind==='link' && samePhysical(path.resolve(path.dirname(dest),state.target),middle))await observePlatform(middle);
+          if (state.kind !== 'link' || (await inspectTarget(root,name,entry,dest,true)).kind!=='link') throw Error('共享链接异常: '+dest);
           observed.push({dest,state}); agentsForName.push(agent);
         }
         const mapping=validCliMapping({name,source:opts.source,packageName:opts.packageName,bin,version:opts.version,ref:opts.ref,commit:loaded.commit});
@@ -2057,7 +2081,7 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
           }
           log(name+': 保留其他引用的旧版本，所选 Agent 使用 '+newCanonical);
         }else operations.push({dest:canonical,before:stored,after:{kind:'directory',content:remote,stage:remoteDir}});
-        log(name+': '+changeList(stored.content,remote).map(c=>c.kind+' '+c.name).join(', '));
+        log(name+': '+changeList(oldContent,remote).map(c=>c.kind+' '+c.name).join(', '));
       }
       next.cliMappings=[...next.cliMappings ?? [],...mappings];
       let retention:RetentionPlan|undefined;
@@ -2179,7 +2203,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       }
       if(entry.source===null)throw new DecisionRequired('SOURCE_REQUIRED',agent+'/'+name+' 是本地 skill，请选择保留本地或绑定远程来源');
       if(!opts.replaceLocal){
-        const before=await inspectTarget(root,name,entry,dest);
+        const before=await inspectTarget(root,name,entry,dest,true);
         let baseline=entry.baseline,actual=before.content;
         if(entry.mode==='shared'){
           if(!entry.sharedKey || !original.groups?.[entry.sharedKey])throw Error('共享记录缺失');
@@ -2439,6 +2463,8 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
         if (!entry) throw Error(agent+' 尚未登记来源');
         const dest=await targetPath(root,agent,name);
         const before=await observe(dest);
+        const middle=path.join(root,'skill-manager','local',environmentIdentity().name,name);
+        if(before.kind==='link' && samePhysical(path.resolve(path.dirname(dest),before.target),middle))await observe(middle);
         const canonical=entry.mode === 'shared' ? await sharedLocation(root,name,entry) : undefined;
         if (canonical) await observe(canonical);
         const target={agent,path:dest,source:entry.source,ref:entry.ref,commit:entry.commit ?? null,cli:entry.cli,mode:entry.mode ?? 'copy' as const,shared:canonical};
@@ -2449,9 +2475,9 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
           const peers=await sameDestinationPeers(root,original,agent,name);
           if(peers.some(peer=>getEntry(original,peer,name) && !selected.includes(peer)))throw Error('未选中的 Agent 使用相同目标目录，不能独立更新');
           const oldCanonical=await sharedLocation(root,name,previous),oldGroup=original.groups?.[previous.sharedKey];
-          const oldStore=await observe(oldCanonical),oldTarget=await inspectTarget(root,name,previous,dest),newStore=await observe(canonical);
+          const oldStore=await observe(oldCanonical),oldTarget=await inspectTarget(root,name,previous,dest,true),newStore=await observe(canonical);
           const group=next.groups?.[entry.sharedKey],staged=await fetch(entry,name,stageDirectory),remote=await snapshot(staged.dir);
-          if(!oldGroup || oldStore.kind!=='directory' || !sameSkillContent(oldStore.content,oldGroup.baseline) || oldTarget.kind!=='link')throw Error('原共享内容缺失或有本地修改');
+          if(!oldGroup || (oldStore.kind!=='missing' && (oldStore.kind!=='directory' || !sameSkillContent(oldStore.content,oldGroup.baseline))) || oldTarget.kind!=='link')throw Error('原共享内容缺失或有本地修改');
           if(!group || !remote || (targetMapping && staged.commit!==targetMapping.commit) || newStore.kind!=='directory' || !sameSkillContent(newStore.content,remote) || !sameSkillContent(group.baseline,remote))throw Error('目标共享内容与已核实版本不一致');
           await showDiff(dest,staged.dir,oldTarget.content,remote,opts.details!==false,log);
           await verifyDeclaredCli(entry,[staged.dir,...(oldTarget.content?[dest]:[])]);await verifyCli(entry,getVersion);
@@ -2465,8 +2491,8 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
           if(previous.localChanges && !opts.replaceLocal)throw Error('保留的本地差异尚未解决，拒绝覆盖');
           await ensureNoCollision(root,original,agent,name,previous);
           const oldCanonical=await sharedLocation(root,name,previous),oldGroup=original.groups?.[previous.sharedKey];
-          const oldStore=await observe(oldCanonical),oldTarget=await inspectTarget(root,name,previous,dest);
-          if(!oldGroup || oldStore.kind!=='directory' || (!sameSkillContent(oldStore.content,oldGroup.baseline) && !opts.replaceLocal))throw Error('共享内容缺失或有本地修改，拒绝覆盖');
+          const oldStore=await observe(oldCanonical),oldTarget=await inspectTarget(root,name,previous,dest,true);
+          if(!oldGroup || (oldStore.kind!=='missing' && (oldStore.kind!=='directory' || (!sameSkillContent(oldStore.content,oldGroup.baseline) && !opts.replaceLocal))))throw Error('共享内容缺失或有本地修改，拒绝覆盖');
           const peers=await sameDestinationPeers(root,original,agent,name);
           if(peers.some(peer=>getEntry(original,peer,name) && !selected.includes(peer)))throw Error('未选中的 Agent 使用相同目标目录，不能独立更新');
           const staged=await fetch(entry,name,stageDirectory),remote=await snapshot(staged.dir);

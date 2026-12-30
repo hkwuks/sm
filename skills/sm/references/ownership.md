@@ -4,6 +4,8 @@
 
 - Use `sm share NAME --agent AGENTS --json` to preview a batch of compatible links. Give the exact affected agents and shared directory. A conflicting source, version, ownership, or installed tree blocks the batch.
 
+- When a registered shared store directory is missing, preview `sm update NAME --agent AGENTS --json`; a verified managed link chain can be restored from the registered source. Redirected links, inaccessible paths and unverifiable CLI mappings still block the operation.
+
 - Do not bypass an unknown baseline, local changes, a changed link target, a shared-store conflict, or a Vercel `skills` lock. Explain the conflict and let the user choose how to proceed.
 
 - `sm list --json` reports a changed remote installation as `modified`; this alone does not declare it local. `unknown-baseline` means the content cannot be verified. Ignore Python runtime caches when assessing changes. A blocked preview may return `LOCAL_CHANGES` choices (`sync` or `local`) or `SOURCE_REQUIRED` choices (`local` or `bind`). Explain the choices and ask the user in the current conversation; collect any `requiredInputs`, then preview the chosen `args` and approve that exact preview. Never treat authentication or network failure as proof that a skill is local.

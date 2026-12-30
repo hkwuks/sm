@@ -1,5 +1,5 @@
 # Spec — Store local environment and agent availability next to shared skills without com
-> Task version: v3
+> Task version: v4
 
 ## Objective and Success Criteria
 
@@ -12,6 +12,8 @@ The local marker records machine-local user intent, not machine identity. The sy
 Platform-specific links reside in the user's local configuration; sm creates intermediates for shared installations and conversions and maintains them when updating a skill and does not manage Git ignore files. Two-level links keep the Agent path stable, but their middle link still becomes invalid if its version target is removed without being repointed; this was reproduced in an isolated Windows/WSL check. On a shared writable physical store the intermediate link can be maintained without the other Agent process running. Git-synchronized but physically separate checkouts do not share ignored local links.
 
 An isolated test showed that a cross-platform version fork rewrites a per-skill Agent link to the concrete version directory; v2 must keep the Agent link stable and update the local platform intermediary. A second isolated test showed that mapping the whole Agent skills directory to a platform-specific directory outside `skill-manager` leaves that parent link stable while ordinary sm updates change its contained skill link. Actual agent directories can contain unmanaged items, so no migration may be performed without preserving them and verifying the layout.
+
+Verify each existing link against the expected Agent, platform and registered store paths before treating a missing terminal directory as recoverable. Only confirmed missing paths qualify; permissions, redirection, unsafe parents and other errors remain failures. Retain race checks, transaction rollback, CLI mapping verification and platform isolation.
 
 ## Project Structure / Affected Files
 
