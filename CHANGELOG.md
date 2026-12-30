@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+## 0.0.17 — 2026-12-30
+
 - Create one shared intermediary per platform and skill, migrate legacy direct links during updates, preserve per-Agent installation scope, and synchronize already-installed shared Agents.
 - Leave Git ignore files to the repository owner instead of creating a local ignore file.
 - Report verified Codex and Claude plugin version labels as informational status without blocking skill updates.
+
+The repository skill is installed separately and is not included in the npm package. Real WSL host validation remains outstanding.
 
 ## 0.0.16 — 2026-12-29
 
