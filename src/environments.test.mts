@@ -15,12 +15,14 @@ test('migrates the old selection once into an ignored local marker',async t=>{
   const base=await fs.mkdtemp(path.join(os.tmpdir(),'sm-env-migration-'));t.after(()=>fs.rm(base,{recursive:true,force:true}));
   const root=path.join(base,'shared'),config=path.join(base,'config');await fs.mkdir(root);
   const exec=promisify(execFile);await exec('git',['init','-q',root]);
+  await fs.writeFile(path.join(root,'.gitignore'),'skill-manager/local/\n');await exec('git',['-C',root,'add','.gitignore']);
   const canonical=await fs.realpath(root),key=crypto.createHash('sha256').update(process.platform==='win32'?canonical.toLowerCase():canonical).digest('hex');
   const old=path.join(config,'environments',key+'.json');await fs.mkdir(path.dirname(old),{recursive:true});await fs.writeFile(old,JSON.stringify({name:'office'}));
   assert.equal(await readLocalEnvironment(config,root),'office');
   const marker=path.join(root,'skill-manager','local','environments.json');assert.ok((await fs.stat(marker)).isFile());
+  await assert.rejects(fs.lstat(path.join(root,'skill-manager','local','.gitignore')),{code:'ENOENT'});
   await exec('git',['-C',root,'check-ignore','--quiet',marker]);
-  assert.equal((await exec('git',['-C',root,'status','--porcelain','--untracked-files=all'])).stdout,'');
+  assert.equal((await exec('git',['-C',root,'status','--porcelain','--untracked-files=all','--','skill-manager'])).stdout,'');
   await fs.writeFile(old,JSON.stringify({name:'outdated'}));assert.equal(await readLocalEnvironment(config,root),'office');
   await writeLocalEnvironment(config,root,'new');assert.equal(await readLocalEnvironment(config,root),'new');
   assert.equal(JSON.parse(await fs.readFile(old,'utf8')).name,'outdated');
@@ -245,6 +247,20 @@ test('successive updates retain versions needed by a slower platform and its lin
   for(const version of [2,3,4]){await write(version);await apply('first',['update','demo','--agent','codex']);paths.push(await fs.realpath(path.join(one,'demo')));}
   assert.equal(await fs.realpath(foreignLink),oldTarget);assert.match(await fs.readFile(path.join(foreignLink,'SKILL.md'),'utf8'),/version 1/);
   for(const item of paths)assert.ok((await fs.stat(item)).isDirectory());
+});
+
+test('same-agent registrations in different environments update independently',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'sm-same-agent-env-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const cli=fileURLToPath(new URL('./skillmgr.mjs',import.meta.url)),exec=promisify(execFile);
+  const call=async(env:string,args:string[])=>JSON.parse((await exec(process.execPath,[cli,...args,'--root',root,'--env',env,'--json'])).stdout);
+  const apply=async(env:string,args:string[])=>{const preview=await call(env,args);assert.equal(preview.status,'preview');return call(env,[...args,'--apply','--expect',preview.planId]);};
+  const one=path.join(root,'one'),two=path.join(root,'two'),source=path.join(root,'source','demo');await fs.mkdir(one);await fs.mkdir(two);await fs.mkdir(source,{recursive:true});
+  const file=path.join(source,'SKILL.md');await fs.writeFile(file,'---\nname: demo\ndescription: test\n---\none\n');
+  for(const [env,dest] of [['first',one],['second',two]]){await apply(env,['target','codex','--path',dest]);await apply(env,['install','demo','--source',source,'--agent','codex']);}
+  await fs.appendFile(file,'two\n');await apply('first',['update','demo','--agent','codex']);
+  assert.match(await fs.readFile(path.join(one,'demo','SKILL.md'),'utf8'),/two/);assert.doesNotMatch(await fs.readFile(path.join(two,'demo','SKILL.md'),'utf8'),/two/);
+  await fs.appendFile(file,'three\n');await apply('second',['update','demo','--agent','codex']);
+  assert.doesNotMatch(await fs.readFile(path.join(one,'demo','SKILL.md'),'utf8'),/three/);assert.match(await fs.readFile(path.join(two,'demo','SKILL.md'),'utf8'),/three/);
 });
 
 test('system identity does not depend on host or WSL distribution',()=>{

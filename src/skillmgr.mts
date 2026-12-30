@@ -801,39 +801,25 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
     opts.review?.({dest, canonical, affected, peers, refs, before, stored, remote, commit, entry, manifest: data});
     if (!opts.apply) { log('仅预览；使用 --apply 并确认后应用。'); return; }
     if (!opts.review && !await (opts.confirm ?? confirmation)()) throw Error('已取消更新');
-    const storeParent = path.dirname(canonical), destParent = path.dirname(dest);
-    await fs.mkdir(storeParent,{recursive:true}); await fs.mkdir(destParent,{recursive:true});
-    await sharedLocation(root, name, entry);
-    const next = path.join(storeParent, `.sm-new-${uid()}`), oldStore = path.join(storeParent, `.sm-old-${uid()}`), oldTarget = path.join(destParent, `.sm-old-${uid()}`);
-    let storedMoved=false, storedNew=false, targetMoved=false, linked=false;
-    try {
-      await fs.cp(dir,next,{recursive:true,errorOnExist:true,force:false});
-      const now = await inspectTarget(root,name,entry,dest);
-      if (!same(await snapshot(next),remote) || !same(await snapshot(canonical),stored) || now.kind !== before.kind || !same(now.content,before.content)) throw Error('文件在预览期间改变，取消更新');
-      const nowRefs = await linkedRefs(root,data,name,sharedKey,canonical);
-      if (JSON.stringify(nowRefs) !== JSON.stringify(refs)) throw Error('共享引用在预览期间改变，取消更新');
-      await ensureNoCollision(root,data,agent,name,entry);
-      for (const ref of refs) await protectExternal(root,data,ref.agent,name);
-      await protectExternal(root,data,agent,name);
-      if (stored !== null) { await fs.rename(canonical,oldStore); storedMoved=true; }
-      await fs.rename(next,canonical); storedNew=true;
-      if (before.kind !== 'link') {
-        if (before.kind === 'directory') { await fs.rename(dest,oldTarget); targetMoved=true; }
-        await fs.symlink(canonical,dest,process.platform === 'win32' ? 'junction' : 'dir'); linked=true;
-      }
-      group.baseline=remote; group.commit=commit;
-      entry.baseline=remote; entry.commit=commit; delete entry.localChanges; delete entry.upstreamBaseline;
-      for (const ref of refs) { const current=data.entries[ref.agent][name]; current.baseline=remote; current.commit=commit; delete current.localChanges; delete current.upstreamBaseline; }
-      await (opts.save ?? saveManifest)(root,data);
-    } catch (error) {
-      if (linked) await fs.unlink(dest);
-      if (targetMoved) await fs.rename(oldTarget,dest);
-      if (storedNew) await fs.rm(canonical,{recursive:true,force:true});
-      if (storedMoved) await fs.rename(oldStore,canonical);
-      throw error;
-    } finally { await fs.rm(next,{recursive:true,force:true}); }
-    if (targetMoved) await fs.rm(oldTarget,{recursive:true});
-    if (storedMoved) await fs.rm(oldStore,{recursive:true});
+    const original=structuredClone(data),next=structuredClone(data),effects=new Map<string,PathChange>();
+    const {observe,schedule,verify}=platformLinkChanges(effects);
+    if(!remote)throw Error('Missing remote content');
+    await schedule(canonical,{kind:'directory',content:remote,stage:dir});
+    if(before.kind!=='link')await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);
+    const nextGroup=next.groups?.[sharedKey],nextEntry=getEntry(next,agent,name);
+    if(!nextGroup || !nextEntry)throw Error('Missing shared registration');
+    nextGroup.baseline=remote;nextGroup.commit=commit;
+    nextEntry.baseline=remote;nextEntry.commit=commit;delete nextEntry.localChanges;delete nextEntry.upstreamBaseline;
+    for(const ref of refs){const current=next.entries[ref.agent][name];current.baseline=remote;current.commit=commit;delete current.localChanges;delete current.upstreamBaseline;}
+    const operations=[...effects.values()];
+    const backup=await backupState(root,original,operations.map(item=>item.dest),'update-'+name,[],[sharedKey]);
+    const now=await inspectTarget(root,name,entry,dest),nowRefs=await linkedRefs(root,data,name,sharedKey,canonical);
+    if(!same(await snapshot(dir),remote) || !same(await snapshot(canonical),stored) || now.kind!==before.kind || !same(now.content,before.content) || !same(nowRefs,refs))throw Error('Files changed during preview');
+    await ensureNoCollision(root,data,agent,name,entry);
+    for(const ref of refs)await protectExternal(root,data,ref.agent,name);
+    await protectExternal(root,data,agent,name);await verify();
+    await applyPathChanges(root,original,next,operations,backup,opts);
+    try {await markVersionBackupComplete(root,backup);} catch(error) {log('Unable to mark backup complete: '+errorMessage(error));}
     log('共享更新完成。');
   }, opts.fetch);
 }
@@ -1006,6 +992,7 @@ export async function declareLocal(root:string,name:string,input:string[],opts:C
     if(!changed&&!outside){log('已声明为本地 skill。');return result;}
     if(outside){
       const next=structuredClone(view),effects=new Map<string,PathChange>(),forks=new Map<string,{key:string;directory:string}>();next.groups??={};
+      const {observe,schedule,verify}=platformLinkChanges(effects);
       for(const target of targets){
         const entry=structuredClone(state.entries[target.agent][name]),old=entry.sharedKey;
         if(old){
@@ -1030,9 +1017,7 @@ export async function declareLocal(root:string,name:string,input:string[],opts:C
             forks.set(old,fork);
           }
           entry.sharedKey=fork.key;entry.sharedDir=fork.directory;entry.baseline=target.content;
-          const before=await pathState(target.dest),after:PlannedPath={kind:'link',target:path.join(root,'skill-manager','store',fork.directory)};
-          const prior=effects.get(physicalKey(target.dest));if(prior && !same(prior.after,after))throw Error('所选 Agent 的共享目标冲突');
-          effects.set(physicalKey(target.dest),{dest:target.dest,before,after});
+          await schedulePlatformSharedLink(root,view,selected,name,target.agent,target.dest,path.join(root,'skill-manager','store',fork.directory),observe,schedule);
         }
         next.entries[target.agent]??={};next.entries[target.agent][name]=entry;
       }
@@ -1049,6 +1034,7 @@ export async function declareLocal(root:string,name:string,input:string[],opts:C
         const actual=await inspectTarget(root,name,getEntry(view,target.agent,name)??{source:null,ref:null,cli:null,baseline:null,mode:'copy'},target.dest);
         if(actual.kind==='missing' || !same(actual.content,target.content))throw Error('声明期间内容发生变化；备份: '+backup);
       }
+      await verify();
       await applyPathChanges(root,view,next,operations,backup,opts);
       if(keys.size)try {await markVersionBackupComplete(root,backup);}catch(error){log('保留无法标记的备份: '+errorMessage(error));}
       const maintenanceWarning=await finishSkillMaintenance(root,[name],log);
@@ -1128,6 +1114,7 @@ export async function bindRemote(root:string,name:string,source:string,input:str
       })) || Object.values(doc.unassigned?.entries??{}).some(entries=>Boolean(entries[name]?.sharedKey && keys.has(entries[name].sharedKey!)));
       if(outside) {
         const next=structuredClone(view),effects=new Map<string,PathChange>(),forks=new Map<string,{key:string;directory:string}>();
+        const {observe,schedule,verify}=platformLinkChanges(effects);
         next.groups??={};
         for(const target of targets){
           for(const peer of await sameDestinationPeers(root,view,target.agent,name))if(getEntry(view,peer,name) && !selected.includes(peer))throw Error('同一目标还由未选中的 Agent 使用: '+peer);
@@ -1155,9 +1142,7 @@ export async function bindRemote(root:string,name:string,source:string,input:str
               forks.set(old,fork);
             }else entry.sharedVariant=sha(Buffer.from(JSON.stringify(['bind',old,source,ref??null,cli,commit,remote])));
             entry.sharedKey=fork.key;entry.sharedDir=fork.directory;
-            const before=await pathState(target.dest),after:PlannedPath={kind:'link',target:path.join(root,'skill-manager','store',fork.directory)};
-            const prior=effects.get(physicalKey(target.dest));if(prior && !same(prior.after,after))throw Error('所选 Agent 的共享目标冲突');
-            effects.set(physicalKey(target.dest),{dest:target.dest,before,after});
+            await schedulePlatformSharedLink(root,view,selected,name,target.agent,target.dest,path.join(root,'skill-manager','store',fork.directory),observe,schedule);
           }else if(!sameSkillContent(target.content,remote)){
             const before=await pathState(target.dest);effects.set(physicalKey(target.dest),{dest:target.dest,before,after:{kind:'directory',content:remote,stage:dir}});
           }
@@ -1175,6 +1160,7 @@ export async function bindRemote(root:string,name:string,source:string,input:str
           const actual=await inspectTarget(root,name,target.entry,target.dest);if(actual.kind==='missing' || !same(actual.content,target.content))throw Error('绑定期间内容发生变化');
         }
         const save=opts.save??writeRawManifest;
+        await verify();
         await applyPathChanges(root,view,next,operations,backup,{...opts,save:async(r,data)=>{
           const latest=await rawManifest(r);if(latest.revision!==current.revision || latest.value===null)throw Error('绑定期间清单发生变化');
           const prepared=prepareManifest(environmentDocument(latest.value),data);data.groups=structuredClone(prepared.groups);
@@ -1384,24 +1370,8 @@ export async function adopt(root: string, name: string, inputAgents: string[], s
   return opts.apply === false ? run() : withLock(root,run);
 }
 
-async function restoreSharedCopies(held: Array<{target: BatchTarget; hold: string}>, canonical: string) {
-  const problems: string[] = [];
-  for (const {target,hold} of held.reverse()) {
-    try {
-      const current = await statSafe(target.dest);
-      if (current) {
-        if (!current.isSymbolicLink() || !samePhysical(await fs.realpath(target.dest),await fs.realpath(canonical))) {
-          throw Error('目标已改变，保留原副本：' + hold);
-        }
-        await fs.unlink(target.dest);
-      }
-      await fs.rename(hold,target.dest);
-    } catch (error) { problems.push(errorMessage(error)); }
-  }
-  return problems;
-}
-
 export async function share(root: string, name: string, inputAgents: string[], opts: BatchOptions = {}): Promise<BatchResult> {
+  root=await fs.realpath(root);
   validateName(name);
   const selected = batchAgents(inputAgents);
   const log = opts.log ?? output;
@@ -1449,46 +1419,18 @@ export async function share(root: string, name: string, inputAgents: string[], o
     next.groups[key] = {...group,directory,commit:first.commit ?? null,baseline:content};
     for (const {agent} of targets) next.entries[agent][name] = nextEntry;
 
-    log('副本备份目录: ' + path.join(root,'skill-manager','backups'));
-    opts.review?.({action:'share',name,manifest:data,targets,shared:canonical,stored,result});
+    const effects=new Map<string,PathChange>(),{observe,schedule,verify}=platformLinkChanges(effects);
+    if(stored===null)await schedule(canonical,{kind:'directory',content,stage:unique[0].dest});
+    for(const target of unique)await scheduleNewPlatformLink(root,name,target.agent,target.dest,canonical,observe,schedule);
+    const operations=[...effects.values()];
+    opts.review?.({action:'share',name,manifest:data,targets,shared:canonical,stored,result,operations:operations.map(item=>({dest:item.dest,before:item.before,after:pathFingerprint(item.after)}))});
     if (opts.apply === false) return result;
     await verifyBatchTargets(root,data,name,selected,targets,true);
     const backup = await backupState(root,data,unique.map(target => target.dest),'share-'+name,[],[key]);
     await verifyBatchTargets(root,data,name,selected,targets,true);
-    if (!same(await snapshot(canonical),stored)) throw Error('操作期间共享目录发生变化');
-    const held: Array<{target: BatchTarget; hold: string}> = [];
-    let staging: string | undefined;
-    let created = false;
-    try {
-      if (stored === null) {
-        await fs.mkdir(path.dirname(canonical),{recursive:true});
-        staging = path.join(path.dirname(canonical),'.sm-share-'+uid());
-        await fs.cp(unique[0].dest,staging,{recursive:true,errorOnExist:true,force:false});
-        if (!same(await snapshot(staging),content) || await statSafe(canonical)) throw Error('准备共享内容时目录发生变化');
-        await fs.rename(staging,canonical);
-        staging = undefined;
-        created = true;
-      }
-      for (const target of unique) {
-        await protectExternal(root,data,target.agent,name);
-        if (!same(await inspectTarget(root,name,target.entry,target.dest),target.before)) throw Error('切换期间副本发生变化：' + target.dest);
-        const hold = path.join(path.dirname(target.dest),'.sm-share-'+uid());
-        await fs.rename(target.dest,hold);
-        held.push({target,hold});
-        await fs.symlink(canonical,target.dest,process.platform === 'win32' ? 'junction' : 'dir');
-        const current = await inspectTarget(root,name,nextEntry,target.dest);
-        if (current.kind !== 'link' || !same(current.content,content)) throw Error('共享链接校验失败：' + target.dest);
-      }
-      if (!same(await snapshot(canonical),content)) throw Error('切换期间共享内容发生变化');
-      await saveBatchManifest(root,data,next,opts.save ?? saveManifest);
-    } catch (error) {
-      const problems = await restoreSharedCopies(held,canonical);
-      if (created && !problems.length) await discardHeld(canonical,'directory',content,null,log);
-      throw Error(errorMessage(error) + (problems.length ? '；恢复失败：' + problems.join('；') : '') + '；备份：' + backup,{cause:error});
-    } finally {
-      if (staging) await fs.rm(staging,{recursive:true,force:true}).catch(error=>log('暂存目录清理失败: ' + errorMessage(error)));
-    }
-    for (const {target,hold} of held) await discardHeld(hold,'directory',target.before.content,null,log);
+    if (!same(await snapshot(canonical),stored)) throw Error('Shared content changed during operation');
+    await verify();
+    await applyPathChanges(root,data,next,operations,backup,opts);
     try {await markVersionBackupComplete(root,backup);} catch(error) {log('保留无法标记的备份: '+errorMessage(error));}
     log('备份: ' + backup);
     return {...result,backup};
@@ -1693,6 +1635,89 @@ async function pathState(directory: string): Promise<PathState> {
   const content = await snapshot(directory);
   if (!content) throw Error('无法核对目录: '+directory);
   return {kind:'directory',content};
+}
+
+function platformLinkChanges(effects:Map<string,PathChange>) {
+  const observed=new Map<string,{dest:string;state:PathState}>();
+  const observe=async(dest:string)=>{const key=physicalKey(dest),found=observed.get(key);if(found)return found.state;const state=await pathState(dest);observed.set(key,{dest,state});return state;};
+  const schedule=async(dest:string,after:PlannedPath)=>{const before=await observe(dest),key=physicalKey(dest),prior=effects.get(key);if(matchingPathState(before,pathFingerprint(after)))return;if(prior && !same(pathFingerprint(prior.after),pathFingerprint(after)))throw Error('Conflicting shared link: '+dest);if(!prior)effects.set(key,{dest,before,after});};
+  const verify=async()=>{for(const {dest,state} of observed.values())if(!matchingPathState(await pathState(dest),state))throw Error('Local platform link changed: '+dest);};
+  return {observe,schedule,verify};
+}
+
+async function scheduleNewPlatformLink(root:string,name:string,agent:string,dest:string,canonical:string,observe:(dest:string)=>Promise<PathState>,schedule:(dest:string,after:PlannedPath)=>Promise<void>) {
+  const platformDir=path.join(root,'skill-manager','local',environmentIdentity().name);
+  for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),platformDir])await assertNoLink(parent);
+  const common=path.join(platformDir,name),own=path.join(platformDir,'.by-agent',activeEnvironment().name,agent,name);
+  const matches=(state:PathState,link:string)=>state.kind==='link' && samePhysical(path.resolve(path.dirname(link),state.target),canonical);
+  const commonState=await observe(common);
+  let middle=common;
+  if(commonState.kind!=='missing' && !matches(commonState,common)) {
+    for(const parent of [path.join(platformDir,'.by-agent'),path.join(platformDir,'.by-agent',activeEnvironment().name),path.join(platformDir,'.by-agent',activeEnvironment().name,agent)])await assertNoLink(parent);
+    const ownState=await observe(own);
+    if(ownState.kind!=='missing' && !matches(ownState,own))throw Error('Local Agent link already exists: '+own);
+    middle=own;
+  }
+  await schedule(middle,{kind:'link',target:canonical});
+  await schedule(dest,{kind:'link',target:middle});
+}
+
+async function schedulePlatformSharedLink(root:string,original:Manifest,selected:string[],name:string,agent:string,dest:string,canonical:string,observe:(dest:string)=>Promise<PathState>,schedule:(dest:string,after:PlannedPath)=>Promise<void>) {
+  const before=await observe(dest);
+  if(before.kind!=='link') {await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);return;}
+  const platform=environmentIdentity().name,platformDir=path.join(root,'skill-manager','local',platform);
+  const common=path.join(platformDir,name),own=path.join(platformDir,'.by-agent',activeEnvironment().name,agent,name);
+  const target=path.resolve(path.dirname(dest),before.target);
+  if(!samePhysical(target,common) && !samePhysical(target,own)) {await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);return;}
+  for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),platformDir]) {
+    const stat=await assertNoLink(parent);if(!stat?.isDirectory())throw Error('Local platform directory is unavailable: '+parent);
+  }
+  if(samePhysical(target,own))for(const parent of [path.join(platformDir,'.by-agent'),path.join(platformDir,'.by-agent',activeEnvironment().name),path.join(platformDir,'.by-agent',activeEnvironment().name,agent)])await assertNoLink(parent);
+  const existing=await observe(target);
+  if(existing.kind!=='link')throw Error('Local platform link is missing: '+target);
+  const previous=getEntry(original,agent,name);
+  if(!previous || !samePhysical(await fs.realpath(target),await fs.realpath(await sharedLocation(root,name,previous))))throw Error('Local platform link changed: '+target);
+  let unselected=false;
+  for(const [other,items] of Object.entries(original.entries)) {
+    if(selected.includes(other) || !items[name])continue;
+    try {
+      const peer=await targetPath(root,other,name),state=await observe(peer);
+      if(state.kind==='link' && samePhysical(path.resolve(path.dirname(peer),state.target),target))unselected=true;
+    } catch {unselected=true;}
+  }
+  const {value}=await rawManifest(root);
+  if(value!==null) {
+    const doc=environmentDocument(value),identity=activeEnvironment();
+    for(const [environment,env] of Object.entries(doc.environments)) {
+      if(environment===identity.name)continue;
+      for(const [other,items] of Object.entries(env.entries)) {
+        if(!items[name])continue;
+        const record=env.targets[other];
+        if(!record){if(samePhysical(target,common))unselected=true;continue;}
+        if(!belongsToPlatform(record,identity.platform))continue;
+        try {
+          const peer=path.join(await verifyTarget(record),name),state=await observe(peer);
+          if(state.kind==='link' && samePhysical(path.resolve(path.dirname(peer),state.target),target)) {
+            if(samePhysical(peer,dest))throw Error('Selected target is shared by another environment: '+peer);
+            unselected=true;
+          }
+        } catch(error) {
+          if(error instanceof Error && error.message.startsWith('Selected target is shared'))throw error;
+          if(samePhysical(target,common))unselected=true;
+        }
+      }
+    }
+    if(samePhysical(target,common) && Object.values(doc.unassigned?.entries??{}).some(items=>Boolean(items[name])))unselected=true;
+  }
+  if(unselected && samePhysical(target,own))throw Error('Local Agent link is shared by an unselected Agent: '+own);
+  if(samePhysical(target,common) && unselected) {
+    for(const parent of [path.join(platformDir,'.by-agent'),path.join(platformDir,'.by-agent',activeEnvironment().name),path.join(platformDir,'.by-agent',activeEnvironment().name,agent)])await assertNoLink(parent);
+    if((await observe(own)).kind!=='missing')throw Error('Local Agent link already exists: '+own);
+    await schedule(own,{kind:'link',target:canonical});
+    await schedule(dest,{kind:'link',target:own});
+  } else {
+    await schedule(target,{kind:'link',target:canonical});
+  }
 }
 
 function pathFingerprint({stage: _stage,...state}: PlannedPath): PathState { return state; }
@@ -1943,6 +1968,16 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
       const loaded=await (opts.loadGroup ?? loadSkillGroup)(sourceEntry,names,temp);
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(loaded.commit)) throw Error('无法核实上游提交');
       const next=structuredClone(original), operations:PathChange[]=[], observed:Array<{dest:string;state:PathState}>=[], mappings:CliMapping[]=[];
+      const observePlatform=async(dest:string) => {
+        const found=observed.find(item=>physicalKey(item.dest)===physicalKey(dest));if(found)return found.state;
+        const state=await pathState(dest);observed.push({dest,state});return state;
+      };
+      const schedulePlatform=async(dest:string,after:PlannedPath) => {
+        const before=await observePlatform(dest),prior=operations.find(item=>physicalKey(item.dest)===physicalKey(dest));
+        if(matchingPathState(before,pathFingerprint(after)))return;
+        if(prior && !same(pathFingerprint(prior.after),pathFingerprint(after)))throw Error('Conflicting shared link: '+dest);
+        if(!prior)operations.push({dest,before,after});
+      };
       for (const name of names) {
         const items=entries.get(name)!; const first=items[0].entry;
         if (!first.sharedKey) throw Error('共享记录缺失: '+name);
@@ -1996,7 +2031,7 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
         observed.push({dest:canonical,state:stored});
         if(reuseCanonical){
           const linkedTargets=new Set<string>();
-          for(const {agent} of items){const dest=await targetPath(root,agent,name),key=physicalKey(dest);if(linkedTargets.has(key))continue;linkedTargets.add(key);const before=await pathState(dest);operations.push({dest,before,after:{kind:'link',target:reuseCanonical}});}
+          for(const {agent} of items){const dest=await targetPath(root,agent,name),key=physicalKey(dest);if(linkedTargets.has(key))continue;linkedTargets.add(key);await schedulePlatformSharedLink(root,original,agentsForName,name,agent,dest,reuseCanonical,observePlatform,schedulePlatform);}
         }else if(forkDirectory){
           const newCanonical=await sharedLocation(root,name,newEntry),beforeNew=await pathState(newCanonical);
           if(beforeNew.kind!=='missing')throw Error('新共享目录已存在: '+newCanonical);
@@ -2006,7 +2041,7 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
           for(const {agent} of items){
             const dest=await targetPath(root,agent,name),key=physicalKey(dest);
             if(linkedTargets.has(key))continue;linkedTargets.add(key);
-            const before=await pathState(dest);operations.push({dest,before,after:{kind:'link',target:newCanonical}});
+            await schedulePlatformSharedLink(root,original,agentsForName,name,agent,dest,newCanonical,observePlatform,schedulePlatform);
           }
           log(name+': 保留其他引用的旧版本，所选 Agent 使用 '+newCanonical);
         }else operations.push({dest:canonical,before:stored,after:{kind:'directory',content:remote,stage:remoteDir}});
@@ -2079,7 +2114,18 @@ async function prepareManagedLark(root:string,original:Manifest,next:Manifest,op
       let content:Snapshot|null;
       if(item.planned.kind==='link'){
         const canonical=await sharedLocation(root,item.name,item.entry);
-        if(!samePhysical(path.resolve(item.planned.target),path.resolve(canonical)))throw Error('共享链接不一致: '+item.agent+'/'+item.name);
+        let link=path.resolve(path.dirname(item.dest),item.planned.target);
+        if(!samePhysical(link,canonical)){
+          const platformDir=path.join(root,'skill-manager','local',environmentIdentity().name);
+          const own=path.join(platformDir,'.by-agent',activeEnvironment().name,item.agent,item.name),common=path.join(platformDir,item.name);
+          if(!samePhysical(link,common) && !samePhysical(link,own))throw Error('Unexpected platform link: '+item.agent+'/'+item.name);
+          for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),platformDir])await assertNoLink(parent);
+          if(samePhysical(link,own))for(const parent of [path.join(platformDir,'.by-agent'),path.join(platformDir,'.by-agent',activeEnvironment().name),path.join(platformDir,'.by-agent',activeEnvironment().name,item.agent)])await assertNoLink(parent);
+          const middle=operations.find(effect=>samePhysical(effect.dest,link))?.after ?? await pathState(link);
+          if(middle.kind!=='link')throw Error('Missing platform link: '+item.agent+'/'+item.name);
+          link=path.resolve(path.dirname(link),middle.target);
+        }
+        if(!samePhysical(link,canonical))throw Error('Shared link changed: '+item.agent+'/'+item.name);
         const storeChange=operations.find(effect=>samePhysical(effect.dest,canonical));
         content=storeChange ? storeChange.after.kind==='directory' ? storeChange.after.content : null : await snapshot(canonical);
       }else if(item.planned.kind==='directory')content=item.planned.content;
@@ -2221,6 +2267,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       if (prior && !same(pathFingerprint(prior.after),pathFingerprint(after))) throw Error('多个 Agent 对同一物理路径的操作冲突: '+dest);
       if (!prior) changes.set(key,{dest,before,after});
     };
+    const scheduleSharedLink=(agent:string,dest:string,canonical:string) => schedulePlatformSharedLink(root,original,selected,name,agent,dest,canonical,observe,schedule);
     const targets: Array<{agent:string; path:string; source:string|null; ref:string|null; commit:string|null; cli:SkillEntry['cli']; mode:SkillEntry['mode']; shared?:string}>=[];
     const affected=new Set(selected);
     const cleanup=new Map<string,string>();
@@ -2380,7 +2427,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
           if(!group || !remote || (targetMapping && staged.commit!==targetMapping.commit) || newStore.kind!=='directory' || !sameSkillContent(newStore.content,remote) || !sameSkillContent(group.baseline,remote))throw Error('目标共享内容与已核实版本不一致');
           await showDiff(dest,staged.dir,oldTarget.content,remote,opts.details!==false,log);
           await verifyDeclaredCli(entry,[staged.dir,...(oldTarget.content?[dest]:[])]);await verifyCli(entry,getVersion);
-          await schedule(dest,{kind:'link',target:canonical});
+          await scheduleSharedLink(agent,dest,canonical);
           const newEntry=next.entries[agent][name];newEntry.baseline=remote;newEntry.commit=staged.commit;delete newEntry.localChanges;delete newEntry.upstreamBaseline;
           continue;
         }
@@ -2401,7 +2448,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
           await verifyCli(entry,getVersion);
           const currentNew=await observe(canonical);if(currentNew.kind!=='missing')throw Error('新共享目录已存在: '+canonical);
           await schedule(canonical,{kind:'directory',content:remote,stage:staged.dir});
-          await schedule(dest,{kind:'link',target:canonical});
+          await scheduleSharedLink(agent,dest,canonical);
           const newEntry=next.entries[agent][name],group=next.groups?.[entry.sharedKey];
           if(!group)throw Error('新共享组缺失');
           newEntry.commit=staged.commit;newEntry.baseline=remote;delete newEntry.localChanges;delete newEntry.upstreamBaseline;
@@ -2460,7 +2507,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
             delete next.entries[ref.agent][name].localChanges; delete next.entries[ref.agent][name].upstreamBaseline;
           }
           await schedule(canonical,installed);
-          if (before.kind !== 'link') await schedule(dest,{kind:'link',target:canonical});
+          if (before.kind !== 'link') await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);
         } else {
           if(action==='update' && before.kind==='directory') {
             const previous=getEntry(original,agent,name);
@@ -2693,6 +2740,7 @@ async function confirmation(prompt = '确认按以上差异更新？输入 yes �
   finally { rl.close(); }
 }
 export async function update(root: string, agent: string, name: string, opts: UpdateOptions = {}, planned?: Manifest) {
+  root=await fs.realpath(root);
   const log = opts.log ?? output;
   const action = async () => {
     const data = planned ?? await readManifest(root), dest = await targetPath(root, agent, name), entry = getEntry(data, agent, name);
@@ -2842,7 +2890,7 @@ export async function configureTarget(root: string, agent: string, options: Targ
       await fs.mkdir(record.resolved,{recursive:true});
       for (const item of items) {
         if (item.before.kind === 'missing') continue;
-        if (item.before.kind === 'link' && item.shared) { await fs.symlink(item.shared,item.next,process.platform === 'win32' ? 'junction' : 'dir'); created.push({path:item.next,kind:'link',shared:item.shared,content:item.before.content}); }
+        if (item.before.kind === 'link' && item.shared) { const link=path.resolve(path.dirname(item.old),await fs.readlink(item.old));await fs.symlink(link,item.next,process.platform === 'win32' ? 'junction' : 'dir'); created.push({path:item.next,kind:'link',shared:item.shared,content:item.before.content}); }
         else {await fs.mkdir(item.next);created.push({path:item.next,kind:'directory',shared:null,content:item.before.content});for (const part of await fs.readdir(item.old)) await fs.cp(path.join(item.old,part),path.join(item.next,part),{recursive:true,errorOnExist:true,force:false});if(!same(await snapshot(item.next),item.before.content))throw Error(`${item.name} 复制验证失败`);}
       }
       for (const item of items) {

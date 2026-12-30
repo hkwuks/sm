@@ -279,6 +279,83 @@ test('entrypoint comparison follows filesystem links and works when installed', 
   assert.equal(await isEntrypoint('nonexistent-skillmgr.mjs'), false);
 });
 
+test('new shared installs use a platform intermediary and roll back safely',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  const {environmentIdentity}=await import('./environments.mjs');
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo');
+  const remote=path.join(root,'skill-manager','local','other-platform','demo');
+  await fs.mkdir(path.dirname(remote),{recursive:true});await fs.symlink(source,remote,process.platform==='win32'?'junction':'dir');
+  await assert.rejects(manageBatch(root,'install','demo',['codex','claude'],{source,fetch,apply:true,log:()=>{},save:async()=>{throw Error('injected install failure');}}),/injected install failure/);
+  await assert.rejects(fs.lstat(middle),{code:'ENOENT'});await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});assert.equal(await fs.realpath(remote),await fs.realpath(source));
+  await manageBatch(root,'install','demo',['codex','claude'],{source,fetch,apply:true,log:()=>{}});
+  for(const agent of ['codex','claude'])assert.equal(path.resolve(await fs.readlink(dest(agent))),path.resolve(middle));
+  assert.equal(await fs.realpath(remote),await fs.realpath(source));assert.equal(await fs.realpath(dest('codex')),await fs.realpath(middle));
+});
+
+test('a new shared version never redirects another agent platform link',async t=>{
+  const {root,source,base,fetch,dest}=await fixture(t),second=path.join(base,'second');await fs.cp(source,second,{recursive:true});await fs.appendFile(path.join(second,'SKILL.md'),'other version\n');
+  await manageBatch(root,'install','demo',['codex'],{source:'first',fetch,apply:true,log:()=>{}});
+  const middle=await fs.readlink(dest('codex')),old=await fs.realpath(dest('codex'));
+  await manageBatch(root,'install','demo',['claude'],{source:'second',fetch:async()=>({dir:second,commit:'b'.repeat(40)}),apply:true,log:()=>{}});
+  assert.equal(await fs.realpath(dest('codex')),old);assert.equal(await fs.readlink(dest('codex')),middle);
+  assert.notEqual(await fs.realpath(dest('claude')),old);assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/other version/);
+  const local=path.join(root,'skill-manager','local');assert.ok(path.resolve(await fs.readlink(dest('claude'))).startsWith(path.resolve(local)+path.sep));
+});
+
+test('shared installation resolves an alias to the configuration root',async t=>{
+  const {root,base,source,fetch,dest}=await fixture(t),alias=path.join(base,'alias');await fs.symlink(root,alias,process.platform==='win32'?'junction':'dir');
+  await register(root,'codex','demo',source,{},fetch);await update(alias,'codex','demo',{fetch,apply:true,confirm:async()=>true,log:()=>{}});
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
+});
+
+test('shared installation refuses a redirected local platform directory',async t=>{
+  const {root,base,source,fetch,dest}=await fixture(t),{environmentIdentity}=await import('./environments.mjs');
+  const local=path.join(root,'skill-manager','local'),outside=path.join(base,'outside');await fs.mkdir(local,{recursive:true});await fs.mkdir(outside);
+  await fs.symlink(outside,path.join(local,environmentIdentity().name),process.platform==='win32'?'junction':'dir');
+  await assert.rejects(manageBatch(root,'install','demo',['codex'],{source,fetch,apply:true,log:()=>{}}),/\u94fe\u63a5|link/i);
+  assert.deepEqual(await fs.readdir(outside),[]);await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});
+});
+
+test('reinstalling a missing agent link during a shared fork keeps platform isolation',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  await manageBatch(root,'install','demo',['codex','claude'],{source:'first',fetch,apply:true,log:()=>{}});
+  const old=await fs.realpath(dest('claude'));await fs.unlink(dest('codex'));await fs.appendFile(path.join(source,'SKILL.md'),'new release\n');
+  await manageBatch(root,'update','demo',['codex'],{fetch:async()=>({dir:source,commit:'2'.repeat(40)}),apply:true,log:()=>{}});
+  const middle=path.resolve(await fs.readlink(dest('codex'))),local=path.resolve(root,'skill-manager','local');
+  assert.ok(middle.startsWith(local+path.sep));assert.equal(await fs.realpath(dest('claude')),old);assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/new release/);
+});
+
+test('a foreign registration with no local target never blocks successive local updates',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),name='demo';
+  await manageBatch(root,'install',name,['codex'],{source:'first',fetch,apply:true,log:()=>{}});
+  const file=path.join(root,'skill-manager','manifest.json'),doc=JSON.parse(await fs.readFile(file,'utf8'));
+  const local=Object.values(doc.environments)[0] as {entries:Record<string,Record<string,SkillEntry>>};
+  doc.environments.remote={identity:{name:'remote',platform:process.platform},targets:{},entries:{codex:{demo:structuredClone(local.entries.codex.demo)}}};await fs.writeFile(file,JSON.stringify(doc,null,2)+'\n');
+  for(const version of [2,3]){await fs.appendFile(path.join(source,'SKILL.md'),'version '+version+'\n');await manageBatch(root,'update',name,['codex'],{fetch:async()=>({dir:source,commit:String(version).repeat(40)}),apply:true,log:()=>{}});}
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version 3/);
+});
+
+test('single-agent shared update and target migration preserve the platform intermediary',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),{environmentIdentity}=await import('./environments.mjs'),{configureTarget}=await import('./skillmgr.mjs');
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo');
+  await register(root,'codex','demo',source,{},fetch);await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true,log:()=>{}});
+  const catalog=JSON.parse(await fs.readFile(path.join(root,'skill-manager','backups','backup-info.json'),'utf8')) as {records:Record<string,{committed:boolean}>};
+  assert.ok(Object.values(catalog.records).length>0 && Object.values(catalog.records).every(record=>record.committed));
+  assert.equal(path.resolve(await fs.readlink(dest('codex'))),path.resolve(middle));
+  const target=path.join(root,'new-codex');await configureTarget(root,'codex',{directory:target},{apply:true,confirm:async()=>true,log:()=>{}});
+  assert.equal(path.resolve(await fs.readlink(path.join(target,'demo'))),path.resolve(middle));assert.match(await fs.readFile(path.join(target,'demo','SKILL.md'),'utf8'),/version one/);
+});
+
+test('converting copies to shared mode creates a platform intermediary and rolls it back on failure',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),{environmentIdentity}=await import('./environments.mjs');
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo');
+  for(const agent of ['codex','claude']){await fs.cp(source,dest(agent),{recursive:true});await register(root,agent,'demo',source,{mode:'copy',log:()=>{}},fetch);}
+  await assert.rejects(share(root,'demo',['codex','claude'],{apply:true,log:()=>{},save:async()=>{throw Error('injected share failure');}}),/injected share failure/);
+  for(const agent of ['codex','claude'])assert.ok((await fs.lstat(dest(agent))).isDirectory());await assert.rejects(fs.lstat(middle),{code:'ENOENT'});
+  await share(root,'demo',['codex','claude'],{apply:true,log:()=>{}});
+  for(const agent of ['codex','claude'])assert.equal(path.resolve(await fs.readlink(dest(agent))),path.resolve(middle));
+});
+
 test('default shared mode links agents and updates the common content', async t => {
   const {root,source,fetch,dest}=await fixture(t);
   await register(root,'codex','demo','fake',{},fetch);
@@ -296,6 +373,72 @@ test('default shared mode links agents and updates the common content', async t 
   await fs.writeFile(path.join(dest('codex'),'SKILL.md'),'local shared edit');
   await assert.rejects(update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true}),/共享内容缺失或有本地修改/);
   assert.equal(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),'local shared edit');
+});
+
+test('platform intermediate links survive forks and preserve selected Agent isolation',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),name='demo';
+  await register(root,'codex',name,'fake',{},fetch);await register(root,'claude',name,'fake',{},fetch);
+  await update(root,'codex',name,{fetch,apply:true,confirm:async()=>true,log:()=>{}});
+  await update(root,'claude',name,{fetch,apply:true,confirm:async()=>true,log:()=>{}});
+  const old=await fs.realpath(dest('codex')),file=path.join(root,'skill-manager','manifest.json'),doc=JSON.parse(await fs.readFile(file,'utf8'));
+  const local=Object.values(doc.environments)[0] as {identity:{name:string};entries:Record<string,Record<string,SkillEntry>>};
+  doc.environments.remote={identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{claude:{kind:'custom',directory:'/home/user/.claude/skills',resolved:'/home/user/.claude/skills'}},entries:{claude:{demo:structuredClone(local.entries.codex.demo)}}};
+  await fs.writeFile(file,JSON.stringify(doc,null,2)+'\n');
+  const middle=path.join(root,'skill-manager','local',local.identity.name,name),remote=path.join(root,'skill-manager','local','remote',name),kind=process.platform==='win32'?'junction':'dir';
+  await fs.mkdir(path.dirname(middle),{recursive:true});await fs.mkdir(path.dirname(remote),{recursive:true});
+  assert.equal(await fs.realpath(middle),old);await fs.symlink(old,remote,kind);
+  for(const agent of ['codex','claude']){await fs.unlink(dest(agent));await fs.symlink(middle,dest(agent),kind);}
+  await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test\n---\nnew version\n');
+  const changed=async()=>({dir:source,commit:'2'.repeat(40)}),sync=await import('node:fs');
+  await assert.rejects(manageBatch(root,'update',name,['codex'],{fetch:changed,apply:true,log:()=>{},review:()=>{sync.unlinkSync(middle);sync.symlinkSync(source,middle,kind);}}),/\u53d8\u5316/);
+  assert.equal(await fs.realpath(middle),await fs.realpath(source));await fs.unlink(middle);await fs.symlink(old,middle,kind);
+  await assert.rejects(manageBatch(root,'update',name,['codex'],{fetch:changed,apply:true,log:()=>{},save:async(r,m)=>{await saveManifest(r,m);throw Error('rollback injection');}}),/rollback injection/);
+  assert.equal(await fs.realpath(dest('codex')),old);assert.equal(await fs.realpath(dest('claude')),old);assert.equal(await fs.realpath(remote),old);
+  await manageBatch(root,'update',name,['codex'],{fetch:changed,apply:true,log:()=>{}});
+  assert.notEqual(await fs.realpath(dest('codex')),old);assert.equal(await fs.realpath(dest('claude')),old);assert.equal(await fs.realpath(remote),old);
+  const target=await fs.readlink(dest('codex'));assert.ok(path.resolve(target).startsWith(path.resolve(root,'skill-manager','local',local.identity.name)+path.sep));
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/new version/);
+  await manageBatch(root,'update',name,['claude'],{fetch:changed,apply:true,log:()=>{}});
+  assert.equal(path.resolve(await fs.readlink(dest('claude'))),path.resolve(middle));
+  assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));assert.equal(await fs.realpath(remote),old);
+  await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test\n---\nthird version\n');
+  await manageBatch(root,'update',name,['codex'],{fetch:async()=>({dir:source,commit:'3'.repeat(40)}),apply:true,log:()=>{}});
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/third version/);
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new version/);assert.equal(await fs.realpath(remote),old);
+});
+
+test('local declaration and remote binding retain the platform intermediary',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),name='demo';
+  await register(root,'codex',name,'fake',{},fetch);await update(root,'codex',name,{fetch,apply:true,confirm:async()=>true,log:()=>{}});
+  const old=await fs.realpath(dest('codex')),file=path.join(root,'skill-manager','manifest.json'),doc=JSON.parse(await fs.readFile(file,'utf8'));
+  const local=Object.values(doc.environments)[0] as {identity:{name:string};entries:Record<string,Record<string,SkillEntry>>};
+  doc.environments.remote={identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{claude:{kind:'custom',directory:'/home/user/.claude/skills',resolved:'/home/user/.claude/skills'}},entries:{claude:{demo:structuredClone(local.entries.codex.demo)}}};await fs.writeFile(file,JSON.stringify(doc,null,2)+'\n');
+  const middle=path.join(root,'skill-manager','local',local.identity.name,name),kind=process.platform==='win32'?'junction':'dir';
+  assert.equal(await fs.realpath(middle),old);await fs.unlink(dest('codex'));await fs.symlink(middle,dest('codex'),kind);
+  await declareLocal(root,name,['codex'],{apply:true,log:()=>{}});
+  assert.equal(path.resolve(await fs.readlink(dest('codex'))),path.resolve(middle));assert.notEqual(await fs.realpath(middle),old);
+  const rebound=JSON.parse(await fs.readFile(file,'utf8'));rebound.environments.remote.entries.claude.demo=structuredClone((Object.values(rebound.environments).find((item:unknown)=>(item as {identity:{name:string}}).identity.name===local.identity.name) as {entries:Record<string,Record<string,SkillEntry>>}).entries.codex.demo);await fs.writeFile(file,JSON.stringify(rebound,null,2)+'\n');
+  await assert.rejects(bindRemote(root,name,source,['codex'],{apply:true,fetch,log:()=>{},save:async()=>{throw Error('binding rollback injection');}}),/binding rollback injection/);
+  assert.equal(path.resolve(await fs.readlink(dest('codex'))),path.resolve(middle));
+  await bindRemote(root,name,source,['codex'],{apply:true,fetch,log:()=>{}});
+  assert.equal(path.resolve(await fs.readlink(dest('codex'))),path.resolve(middle));assert.equal(await fs.readFile(path.join(old,'SKILL.md'),'utf8'),await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'));
+});
+
+test('all selected Agents retain the platform intermediary during foreign-version fork',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),name='demo';
+  for(const agent of ['codex','claude']){await register(root,agent,name,'fake',{},fetch);await update(root,agent,name,{fetch,apply:true,confirm:async()=>true,log:()=>{}});}
+  const old=await fs.realpath(dest('codex')),file=path.join(root,'skill-manager','manifest.json'),doc=JSON.parse(await fs.readFile(file,'utf8'));
+  const local=Object.values(doc.environments)[0] as {identity:{name:string};entries:Record<string,Record<string,SkillEntry>>};
+  doc.environments.remote={identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{claude:{kind:'custom',directory:'/home/user/.claude/skills',resolved:'/home/user/.claude/skills'}},entries:{claude:{demo:structuredClone(local.entries.codex.demo)}}};await fs.writeFile(file,JSON.stringify(doc,null,2)+'\n');
+  const middle=path.join(root,'skill-manager','local',local.identity.name,name),remote=path.join(root,'skill-manager','local','remote',name),kind=process.platform==='win32'?'junction':'dir';
+  assert.equal(await fs.realpath(middle),old);await fs.mkdir(path.dirname(remote),{recursive:true});await fs.symlink(old,remote,kind);
+  for(const agent of ['codex','claude']){await fs.unlink(dest(agent));await fs.symlink(middle,dest(agent),kind);}
+  await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test\n---\nnew version\n');const changed=async()=>({dir:source,commit:'2'.repeat(40)});
+  await assert.rejects(manageBatch(root,'update',name,['codex','claude'],{fetch:changed,apply:true,log:()=>{},save:async(r,m)=>{await saveManifest(r,m);throw Error('rollback injection');}}),/rollback injection/);
+  assert.equal(await fs.realpath(middle),old);assert.equal(await fs.realpath(remote),old);
+  await manageBatch(root,'update',name,['codex','claude'],{fetch:changed,apply:true,log:()=>{}});
+  for(const agent of ['codex','claude']){assert.equal(path.resolve(await fs.readlink(dest(agent))),path.resolve(middle));assert.notEqual(await fs.realpath(dest(agent)),old);}
+  assert.equal(await fs.realpath(remote),old);assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new version/);
 });
 
 test('shared update rolls back content and links on manifest failure', async t => {
@@ -1359,8 +1502,9 @@ test('upstream maps require the pinned commit and preserve an unselected old CLI
   await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,withCli:true,apply:true}),/不兼容的旧 CLI 绑定/);
   const available=await manageBatch(root,'update','demo',['codex','claude'],{...opts,withCli:true,apply:false});
   assert.equal(available.cliUpgrade?.commit,commit);
-  assert.ok(available.changes.some(change=>change.path===dest('codex')));
-  assert.ok(available.changes.some(change=>change.path===dest('claude')));
+  const middle=path.resolve(await fs.readlink(dest('codex')));
+  assert.ok(available.changes.some(change=>change.path===middle));
+  assert.deepEqual(available.targets.map(target=>target.agent).sort(),['claude','codex']);
   commit='3'.repeat(40);
   await assert.rejects(manageBatch(root,'update','demo',['codex','claude'],{...opts,withCli:true,apply:true}),/上游提交已变化/);
   assert.equal(writes,0);
@@ -1506,8 +1650,10 @@ test('explicit CLI takeover preserves local changes, shares identical copies and
   await list(root,await readManifest(root),()=>{},row=>rows.push(row));
   assert.ok(rows.some(row=>row.agent==='codex' && row.name==='lark-doc' && row.status==='local' && row.detail?.includes('本地')));
   const preview=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,apply:false,replaceLocal:true});
-  assert.ok(preview.changes.some(change=>change.path===codex));
-  assert.ok(preview.changes.some(change=>change.path===claude));
+  const middle=path.resolve(await fs.readlink(codex));
+  assert.equal(path.resolve(await fs.readlink(claude)),middle);
+  assert.ok(preview.changes.some(change=>change.path===middle));
+  assert.deepEqual(preview.targets.map(target=>target.agent).sort(),['claude','codex']);
   assert.deepEqual(await snapshot(await fs.realpath(codex)),before);
   const applied=await manageBatch(root,'update','lark-doc',['codex','claude'],{...opts,replaceLocal:true});
   assert.ok('backup' in applied);
@@ -1605,7 +1751,8 @@ test('CLI group update forks a shared version used by another environment and ro
   const setup={fetch:async()=>({dir:source,commit:oldCommit}),log:()=>{},ref:'v1',cli:'lark-cli',cliVersion:'1.0.0',getVersion:async()=> '1.0.0',apply:true,takeover:true};
   await adopt(root,name,[agent],'larksuite/cli',setup);await share(root,name,[agent],setup);
   const oldStore=await fs.realpath(dest),docFile=path.join(root,'skill-manager','manifest.json');
-  const doc=JSON.parse(await fs.readFile(docFile,'utf8')),local=Object.values(doc.environments)[0] as {entries:Record<string,Record<string,SkillEntry>>};
+  const doc=JSON.parse(await fs.readFile(docFile,'utf8')),local=Object.values(doc.environments)[0] as {identity:{name:string};entries:Record<string,Record<string,SkillEntry>>};
+  const middle=path.join(root,'skill-manager','local',local.identity.name,name);assert.equal(await fs.realpath(middle),oldStore);await fs.unlink(dest);await fs.symlink(middle,dest,process.platform==='win32'?'junction':'dir');
   const foreignEntry=structuredClone(local.entries.codex[name]);
   doc.environments.remote={identity:{name:'remote',host:'other-machine',platform:'linux'},targets:{claude:{kind:'custom',directory:'/home/user/.claude/skills',resolved:'/home/user/.claude/skills'}},entries:{claude:{[name]:foreignEntry}}};
   await fs.writeFile(docFile,JSON.stringify(doc,null,2)+'\n');
@@ -1624,6 +1771,7 @@ test('CLI group update forks a shared version used by another environment and ro
   const current=JSON.parse(await fs.readFile(docFile,'utf8')) as import('./environments.mjs').EnvironmentManifest;
   const updated=Object.values(current.environments).find(x=>x.identity.host!=='other-machine');assert.ok(updated);
   assert.equal(version,'1.0.1');assert.notEqual(await fs.realpath(dest),oldStore);
+  assert.equal(path.resolve(await fs.readlink(dest)),path.resolve(middle));
   assert.match(await fs.readFile(path.join(dest,'SKILL.md'),'utf8'),/new remote/);
   assert.doesNotMatch(await fs.readFile(path.join(oldStore,'SKILL.md'),'utf8'),/new remote/);
   assert.equal(current.environments.remote.entries.claude[name].sharedKey,foreignEntry.sharedKey);

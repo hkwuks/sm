@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Create platform intermediary links for shared installs and conversions, preserve them during updates and target migration, and isolate selected-Agent and CLI-linked updates.
+- Leave Git ignore files to the repository owner instead of creating a local ignore file.
+
 - Persist the local environment list and platform selections inside the ignored shared-root marker, migrating the previous selection once.
 - Keep other platforms' bindings and links unchanged during local declarations and source rebinding; retain older versions until all bound platforms have advanced two versions.
 - Record per-platform skill maintenance, remind after three calendar months without automatically replacing or deleting another platform's version, and retain recoverable backups during explicit shared cleanup.

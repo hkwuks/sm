@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -127,14 +127,15 @@ async function verifyPackage(archive?: string) {
       const shared = JSON.parse((await runCli(share)).stdout);
       assert.equal(shared.status,'preview');
       assert.equal(JSON.parse((await runCli([...share,'--apply','--expect',shared.planId])).stdout).status,'applied');
-      assert.equal(await realpath(target),await realpath(path.join(directory,'skill-manager','store','sm-pack-check')));
+      const intermediate=path.resolve(await readlink(target));
+      assert.equal(path.dirname(path.dirname(intermediate)),path.join(directory,'skill-manager','local'));
+      assert.equal(await realpath(intermediate),await realpath(path.join(directory,'skill-manager','store','sm-pack-check')));
       for (const agent of ['claude','dsh']) { await mkdir(path.join(directory,agent,'skills'),{recursive:true}); await configure(agent); }
       const extra = ['install','sm-pack-check','--source',source,'--agent','claude,dsh','--root',directory,'--json'];
       const installation = JSON.parse((await runCli(extra)).stdout);
       assert.equal(installation.status,'preview');
       assert.equal(JSON.parse((await runCli([...extra,'--apply','--expect',installation.planId])).stdout).status,'applied');
-      assert.equal(await realpath(path.join(directory,'claude','skills','sm-pack-check')),await realpath(target));
-      assert.equal(await realpath(path.join(directory,'dsh','skills','sm-pack-check')),await realpath(target));
+      for(const agent of ['claude','dsh'])assert.equal(path.resolve(await readlink(path.join(directory,agent,'skills','sm-pack-check'))),intermediate);
       const secondDir=path.join(directory,'second-environment');await mkdir(secondDir);
       const secondTarget=['target','codex','--path',secondDir,'--env','pack-second','--root',directory,'--json'];
       const secondTargetPreview=JSON.parse((await runCli(secondTarget)).stdout);
@@ -175,7 +176,9 @@ async function verifyPackage(archive?: string) {
       const nativePreview=JSON.parse((await runCli(nativeArgs,nativeEnv)).stdout);assert.equal(nativePreview.status,'preview');
       await assert.rejects(access(nativeTarget),{code:'ENOENT'});
       assert.equal(JSON.parse((await runCli([...nativeArgs,'--apply','--expect',nativePreview.planId],nativeEnv)).stdout).status,'applied');
-      assert.equal(await realpath(nativeTarget),await realpath(path.join(nativeRoot,'skill-manager','store','sm-pack-check')));
+      const nativeIntermediate=path.resolve(await readlink(nativeTarget));
+      assert.equal(path.dirname(path.dirname(nativeIntermediate)),path.join(nativeRoot,'skill-manager','local'));
+      assert.equal(await realpath(nativeIntermediate),await realpath(path.join(nativeRoot,'skill-manager','store','sm-pack-check')));
       console.log(manager + ': packaged CLI uses tar ' + tar.version + ' and verified user defaults, adoption, sharing, local declaration, remote binding and environment isolation');
     }
   } finally {

@@ -76,7 +76,7 @@ Windows、WSL 和 Linux 分别记录 Agent 目标、已安装条目及 CLI 绑�
 
 运行 `sm env-local windows --json` 预览将本机标记为只使用 Windows；如果同时使用 Windows 和 WSL，则使用 `sm env-local windows,wsl --json`。使用 `--apply --expect PLAN_ID --json` 应用准确预览，或在终端使用 `--apply` 确认。这里标记的是系统平台，不是自定义环境名：例如标记 `windows` 后仍可使用名为 `office` 的 Windows 环境。标记只作用于当前配置副本，不删除其他环境的共享登记；配置后维护操作只针对已标记的平台。
 
-使用 `sm env-use NAME --json` 预览当前平台的持久默认环境。优先级依次为 `--env`、`SKM_ENV`、本机选择、系统默认。本机环境列表和默认选择保存在 `skill-manager/local/environments.json`，普通 Git 操作会忽略；强制添加仍可能提交。旧选择一次迁移，原文件保留。不同 Git 副本各有标记；Windows 和 WSL 共用同一个物理目录时共享列表，但各自保存默认选择。
+使用 `sm env-use NAME --json` 预览当前平台的持久默认环境。优先级依次为 `--env`、`SKM_ENV`、本机选择、系统默认。本机环境列表和默认选择保存在 `skill-manager/local/environments.json`，应由仓库所有者自行配置 Git 忽略规则；sm 不会创建或修改 Git 忽略文件，强制添加仍可能提交。旧选择一次迁移，原文件保留。不同 Git 副本各有标记；Windows 和 WSL 共用同一个物理目录时共享列表，但各自保存默认选择。共享安装或转为共享时，sm 为当前平台创建 `skill-manager/local/<platform>/<skill>` 中间链接。共用中间链接的 Agent 一起更新时，sm 切换中间链接，保持 Agent 链接不变；仅更新部分 Agent 或版本冲突时，sm 可使用 `local/<platform>/.by-agent/<environment>/<agent>/<skill>` 独立中间链接，保持其他 Agent 和环境的版本。
 
 ```powershell
 sm envs --json
