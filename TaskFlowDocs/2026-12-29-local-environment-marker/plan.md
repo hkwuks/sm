@@ -176,6 +176,7 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 - 原 Lark 测试对维护操作后清单字节完全不变的断言已按新需求调整：允许维护时间更新，但仍要求其余清单保持不变。
 
 ## Change Log
+- 2026-12-30 reopen — retrieved achieved task `2026-12-29-local-environment-marker` for new work; re-approval required before core changes
 
 - Work revision: corrected the repository document routing index after confirming the tracked LICENSE exists.
 

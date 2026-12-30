@@ -163,7 +163,8 @@
 ## Store local environment and agent availability next to shared skills without com
 
 - ID: TF-20261229-ccff71
-- Status: done
+- Status: promoted
 - Goal: Store local environment and agent availability next to shared skills without committing it to Git
-- Task: `TaskFlowDocs/achieved/2026-12-29-local-environment-marker/`
-- Next action: None — completed and archived.
+- Task: `TaskFlowDocs/2026-12-29-local-environment-marker/`
+- Next action: Re-approve the new Task version before core changes.
+- Updated: 2026-12-30
