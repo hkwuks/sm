@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.18 — 2026-12-30
+
 - Recover verified shared skill links when their registered store content is missing, while rejecting redirected or unsafe links.
 
 ## 0.0.17 — 2026-12-30

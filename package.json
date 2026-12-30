@@ -1,6 +1,6 @@
 {
   "name": "@hkwuks/sm",
-  "version": "0.0.17",
+  "version": "0.0.18",
   "type": "module",
   "engines": {
     "node": ">=22.20.0"
