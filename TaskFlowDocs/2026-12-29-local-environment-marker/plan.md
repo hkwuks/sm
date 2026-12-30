@@ -1,5 +1,5 @@
 # Plan — Store local environment and agent availability next to shared skills without com
-> Task version: v2
+> Task version: v3
 > Status: checking
 
 ## Spec Pointers
@@ -70,7 +70,7 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 ## Plan Review
 
 - Verdict: sound
-- v2 scope: preserve version isolation and rollback while maintaining the explicitly selected platform intermediates; never write Git ignore files.
+- v3 scope: one shared skill version per platform; preserve per-Agent installation registration, other-platform isolation, CLI target verification, informational Agent-plugin version status, rollback, and repository-owned Git ignore rules.
 - Coverage: storage, identity, CLI selection, local availability, per-platform versions, two-version retention and three-month reminders.
 - Verifiability: isolated Git and CLI cross-process tests.
 - Layer ownership: local marker never changes shared registration on its own; synced per-skill maintenance records support reminders without changing other platforms' bindings.
@@ -79,11 +79,18 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 
 - Status: approved
 - Approved by: user
-- Approved at: 2026-12-29 23:54 +0800
-- Approved version: v2
+- Approved at: 2026-12-30 10:59 +0800
+- Approved version: v3
 - Approved scope: PRD / Spec / Plan
 
 ## Steps
+
+### Step 4 - Unify platform versions and report plugin compatibility
+
+- Goal: one stable intermediate per shared skill and platform while preserving per-Agent installation and registration.
+- Scope: remove Agent-specific link splitting; preserve other-platform versions; verify CLI target synchronization; report evidence-based Agent-plugin match, mismatch or unknown without blocking.
+- Verification: integration tests for selected installs, shared updates, cross-platform isolation, plugin ambiguity, stale CLI registration, rollback, full suite, typecheck and isolated packages.
+- Status: done
 
 ### Step 3 — Create platform intermediates for new shared skills
 
@@ -135,6 +142,14 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 
 ## Verification / Review
 
+- 2026-12-30 Step 4: `npm test` passed 212 of 213 tests, with one Windows file-symlink privilege skip; `npm run typecheck` and isolated npm/pnpm `npm run verify:package` passed. A subsequent targeted integration test verified a plugin version mismatch is visible in preview and does not block updating. `npm audit --audit-level=high` exited 0 and reports one moderate tar vulnerability (GHSA-4fq2-59rh-c7cw and GHSA-q375-c72j-q2hj).
+- Existing per-Agent independent-version and same-OS logical-environment expectations were revised to the approved single intermediary per physical platform; the tests still check per-Agent installation, foreign-platform protection, retention, and rollback. No intermediate expected output was changed to bypass a failing product contract.
+- No real WSL host run was performed. Version metadata was aligned to the already released 0.0.16; the branch remains behind `origin/main` and needs normal integration before a future PR. No release or installation was performed.
+
+- 2026-12-30 Step 4: Full suite: 212 passed, 1 Windows symlink privilege skip; targeted plugin mismatch passes; typecheck and npm/pnpm package verification pass; audit: one moderate tar finding.
+
+- 2026-12-30 Step 4: Implement platform-wide shared versions, informational plugin status and CLI target validation
+
 - 2026-12-30 Step 3: Full suite, cross-environment regression, typecheck and npm/pnpm package link verification passed; audit reports one moderate tar advisory
 
 - 2026-12-30 Step 3: full suite 205 tests: 204 passed, 1 skipped; same-Agent cross-environment CLI test passed separately; TypeScript typecheck and npm/pnpm isolated package verification with two-level link assertions passed. npm audit reports one moderate tar advisory (GHSA-4fq2-59rh-c7cw). WSL host execution was not performed.
@@ -159,6 +174,8 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 
 ## Change Log
 
+- Work revision: same skill name normally has one source; only explicitly requested coexistence renames one; plugin identity and version must be evidence-based.
+
 - Work revision: create platform intermediates for shared installs and conversions, and preserve them on target migration; Git ignore rules remain repository-owned.
 
 - 增加本机平台标记与自定义环境名称区分，避免将 `office` 等名称误判为未标记平台。
@@ -170,3 +187,11 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 ## Version History
 
 - v1 — planning.
+
+### v2 -> v3
+
+- Previous Git commit: 8b81d2ca80411e504ba34c5daca2cf5741aa1902
+- Reason: user clarified that a platform intermediary is shared, not split by Agent, and requested informational installed-Agent-plugin version status plus the existing post-update CLI synchronization rule.
+- Changes: one current platform version per shared skill, while per-Agent installation and registration remain independent; add evidence-based plugin match/mismatch/unknown and preserve necessary CLI verification.
+- Retained: platform isolation, no hardware identity, user-owned Git ignore, two-version retention, other-platform protection and three-month reminders.
+- Verification impact: prior per-Agent-version tests must be replaced with shared-version and selected-installation tests; add plugin uncertainty and stale CLI registration coverage. Prior source checkpoint: 2185d93; v2 task checkpoint: 8b81d2c.

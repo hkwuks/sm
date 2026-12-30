@@ -2,12 +2,17 @@
 
 ## Unreleased
 
-- Create platform intermediary links for shared installs and conversions, preserve them during updates and target migration, and isolate selected-Agent and CLI-linked updates.
+- Create one shared intermediary per platform and skill, preserve per-Agent installation scope, and synchronize already-installed shared Agents during updates.
 - Leave Git ignore files to the repository owner instead of creating a local ignore file.
+- Report verified Codex and Claude plugin version labels as informational status without blocking skill updates.
+
+## 0.0.16 — 2026-12-29
 
 - Persist the local environment list and platform selections inside the ignored shared-root marker, migrating the previous selection once.
 - Keep other platforms' bindings and links unchanged during local declarations and source rebinding; retain older versions until all bound platforms have advanced two versions.
 - Record per-platform skill maintenance, remind after three calendar months without automatically replacing or deleting another platform's version, and retain recoverable backups during explicit shared cleanup.
+
+The repository skill is installed separately and is not included in the npm package. Real WSL host validation remains outstanding. Referenced or modified versions remain protected and can exceed the default retention count.
 
 ## 0.0.15 — 2026-12-29
 

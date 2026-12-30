@@ -1,5 +1,5 @@
 # Store local environment and agent availability next to shared skills without com
-> Task version: v2
+> Task version: v3
 > Status: checking
 
 ## Goal
@@ -29,6 +29,7 @@ Store local environment and agent availability next to shared skills without com
 - A platform unmaintained for three calendar months causes a reminder, not automatic deletion or rebinding. Maintenance of that platform belongs to the platform itself.
 - Keep local marker and per-platform intermediate links out of Git through user-managed repository rules. Do not require Agent-category directories for normal all-agent use.
 - Preserve backups and other registrations outside these explicitly requested retention rules.
+- A skill name normally denotes one source and content; do not create alternate per-Agent versions for name collisions. Retain two same-named skills only when the user explicitly requests it, by renaming one.
 
 ## Acceptance Criteria
 
@@ -36,12 +37,16 @@ Store local environment and agent availability next to shared skills without com
 - A local no-WSL designation does not delete shared WSL records or misidentify another machine.
 - Explicit configuration and override behavior is testable on Windows and WSL/Linux.
 - Version ordering, calendar-month inactivity reminders, and protection of other platforms are covered by deterministic tests.
-- Shared installations and conversions create intermediates for the current platform. Updates preserve each platform's Agent-to-intermediate links, move only selected local platform targets to the new version, and leave foreign-platform links unchanged. Selected-Agent updates must not silently update unselected Agents.
+- Shared installations and conversions use one stable intermediary per skill and platform. All already-installed Agents sharing that intermediary observe the same version, while install, removal and registration affect only selected Agents. Other platforms keep independent bindings.
+- Compare a skill and the corresponding installed Agent plugin only when identity and comparable versions are supported by evidence; report match, mismatch, or unknown without blocking skill operations.
+- Preserve CLI version verification and verify the target after synchronization; do not reject a skill update merely because the previously recorded CLI version differs from the actual pre-update version.
 
 ## External Facts
 
-- Depends on external facts: no
-- Why not: `src/environments.mts` and the local configuration establish the current behavior.
+- Depends on external facts: yes
+- Claude Code exposes installed plugin versions through its plugin list: https://code.claude.com/docs/en/plugins/install
+- Codex plugin cache location does not itself prove enablement; plugin configuration determines enablement: https://developers.openai.com/plugins/build/plugins
+- Codex exposes installed plugin metadata through `codex plugin list --json`: https://github.com/openai/codex/blob/main/codex-rs/cli/src/plugin_cmd.rs
 
 ## In Scope
 
@@ -57,4 +62,4 @@ Files inside a Git checkout can be deliberately force-added despite ignore rules
 
 ## Open Questions
 
-- Choose an ordinary marker file name and verify that normal Git operations ignore it. User-owned link layout remains outside sm's scope.
+- The marker and platform links live under skill-manager/local; the repository owner maintains Git ignore rules.

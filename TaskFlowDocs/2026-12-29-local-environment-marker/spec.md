@@ -1,5 +1,5 @@
 # Spec — Store local environment and agent availability next to shared skills without com
-> Task version: v2
+> Task version: v3
 
 ## Objective and Success Criteria
 
@@ -19,7 +19,7 @@ Expected: src/environments.mts, CLI handling in src/skillmgr.mts, tests, bilingu
 
 ## Interfaces, Data Flow, and Contracts
 
-`env-use` remains supported for default selection. The existing selection is migrated once to the new ignored location below `skill-manager`, then only that new location is used. The local availability marker must distinguish an unconfigured marker from an explicitly absent environment. Agents can share a platform version; explicitly selected Agents may have distinct versions. Different platforms may differ and are maintained only from their own platform.
+`env-use` remains supported for default selection. The existing selection is migrated once to the new ignored location below `skill-manager`, then only that new location is used. The local availability marker must distinguish an unconfigured marker from an explicitly absent environment. Agents sharing a skill on the same platform use one stable intermediary and the same version; installation and registration remain per-Agent. Different platforms may differ and are maintained only from their own platform.
 
 Retention needs per-skill, per-platform maintenance evidence and ordered version history; the current implementation records version sequence but has no per-platform maintenance timestamp. A successful maintenance or confirmation refreshes that skill's time; legacy unknown times begin at first observation. The user chose synchronized platform/skill maintenance records, calendar months, and reminders only after three months: no stale-platform automatic deletion or rebinding.
 
@@ -37,7 +37,7 @@ Use isolated temporary roots and Git repositories; do not alter actual user conf
 
 ## Design Decisions and Alternatives
 
-The user selected `skill-manager/local/<platform>/<skill>` for local platform intermediates and repository-owned Git ignore rules. Marker contents and local links stay out of Git. Metadata must not introduce machine fingerprints.
+The user selected `skill-manager/local/<platform>/<skill>` as the single platform intermediary for each shared skill and repository-owned Git ignore rules. Do not create Agent-specific intermediary variants. Plugin version comparisons are informational and must distinguish verified match, mismatch and unknown. A skill name normally refers to one source; only explicitly requested same-name coexistence may rename one. Existing CLI verification must protect the verified target state without blocking updates solely due to stale pre-update registration. Marker contents and local links stay out of Git. Metadata must not introduce machine fingerprints.
 
 The proposed local file is `skill-manager/local/environments.json`. Git ignore rules are supplied by the repository owner; sm must not create or edit any ignore file. It records locally enabled environment names and each platform's current `env-use` selection. Existing selections migrate once from the current user-config location; do not remove the old file. A command to set the enabled list and `envs` output exposing it make the marking persistent and reviewable. An explicitly absent platform is not treated as locally usable; an unconfigured marker remains distinguishable and does not erase shared registration.
 

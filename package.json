@@ -1,6 +1,6 @@
 {
   "name": "@hkwuks/sm",
-  "version": "0.0.15",
+  "version": "0.0.16",
   "type": "module",
   "engines": {
     "node": ">=22.20.0"
@@ -13,7 +13,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test dist/lark-state.test.mjs dist/cli-packages.test.mjs dist/skillmgr.test.mjs dist/targets.test.mjs dist/backups.test.mjs dist/environments.test.mjs",
+    "test": "npm run build && node --test dist/plugin-versions.test.mjs dist/lark-state.test.mjs dist/cli-packages.test.mjs dist/skillmgr.test.mjs dist/targets.test.mjs dist/backups.test.mjs dist/environments.test.mjs",
     "prepack": "npm run build && node dist/packaging.mjs prepare",
     "verify:package": "node src/packaging.mts verify",
     "setup:manager-tests": "node src/setup-manager-fixtures.mts"
@@ -25,6 +25,7 @@
   },
   "files": [
     "dist/skillmgr.mjs",
+    "dist/plugin-versions.mjs",
     "dist/backups.mjs",
     "dist/environments.mjs",
     "dist/cli-packages.mjs",

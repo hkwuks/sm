@@ -22,6 +22,8 @@ import type { CliInstallation, CliRelease, CliPackageOps } from './cli-packages.
 import { createBackup, listBackups, backupExists, exportBackup, removeBackup, garbageCollectBackups, stageVersionBackups, markVersionBackupComplete, planVersionBackups, protectedBackupTargets, versionBackupAssociations, migrateVerifiedBackups } from './backups.mjs';
 import { belongsToPlatform, environmentIdentity, migrateEnvironmentManifest, migrateSystemEnvironments, expiredSharedVersions, readLocalEnvironment, writeLocalEnvironment, readLocalAvailability, writeLocalAvailability, observeSkillMaintenance, maintenanceReminders } from './environments.mjs';
 import type { EnvironmentManifest } from './environments.mjs';
+import {createPluginVersionReader} from './plugin-versions.mjs';
+import type {PluginVersionStatus} from './plugin-versions.mjs';
 
 export const agents = ['codex', 'claude', 'dsh', 'opencode'];
 
@@ -164,10 +166,39 @@ function prepareManifest(doc:EnvironmentManifest,data:Manifest) {
   refreshSources(doc);
   return doc;
 }
+async function synchronizePlatformBindings(root:string,previous:EnvironmentManifest,updated:EnvironmentManifest,data:Manifest) {
+  const active=activeEnvironment(),prior=previous.environments[active.name];
+  if(!prior)return;
+  for(const [agent,entries] of Object.entries(prior.entries))for(const [name,old] of Object.entries(entries)) {
+    const next=data.entries[agent]?.[name];
+    if(!old.sharedKey || !next?.sharedKey || old.mode!=='shared' || next.mode!=='shared' || same(old,next))continue;
+    const middle=path.join(root,'skill-manager','local',environmentIdentity().name,name);
+    for(const [environment,env] of Object.entries(previous.environments)) {
+      if(environment===active.name)continue;
+      for(const [peer,skills] of Object.entries(env.entries)) {
+        const entry=skills[name],record=env.targets[peer];
+        if(!entry || entry.sharedKey!==old.sharedKey || !record || !belongsToPlatform(record,active.platform))continue;
+        let state:PathState;
+        try {const dest=path.join(await verifyTarget(record),name);state=await pathState(dest);if(state.kind!=='link' || !samePhysical(path.resolve(path.dirname(dest),state.target),middle))continue;}
+        catch {continue;}
+        if(entry.localChanges)throw Error('Shared peer has unresolved local changes: '+peer+'/'+name);
+        const target=updated.environments[environment].entries[peer][name];
+        target.source=next.source;target.ref=next.ref;target.cli=structuredClone(next.cli);target.baseline=structuredClone(next.baseline);
+        target.commit=next.commit;target.sharedKey=next.sharedKey;target.sharedDir=next.sharedDir;
+        if(next.sharedVariant)target.sharedVariant=next.sharedVariant;else delete target.sharedVariant;
+        delete target.localChanges;delete target.upstreamBaseline;
+      }
+    }
+  }
+  refreshSources(updated);
+}
 export async function saveManifest(root: string, data: Manifest) {
   const current=await rawManifest(root);
-  const doc=prepareManifest(current.value===null ? {version:2,sources:{},groups:{},environments:{}} : environmentDocument(current.value),data);
+  const previous:EnvironmentManifest=current.value===null ? {version:2,sources:{},groups:{},environments:{}} : environmentDocument(current.value);
+  const doc=prepareManifest(structuredClone(previous),data);
+  await synchronizePlatformBindings(root,previous,doc,data);
   data.groups=structuredClone(doc.groups);
+  data.revision=foreignRevision(doc,activeEnvironment().name);
   await writeRawManifest(root,doc,current.revision);
 }
 export async function migrateManifest(root:string,opts:ChangeOptions={}) {
@@ -421,8 +452,10 @@ interface InventoryRow {
   cli?: SkillEntry['cli'];
   sharedPath?: string;
   localChanges?: boolean;
+  pluginVersion?: PluginVersionStatus;
 }
 export async function list(root: string, data: Manifest, log: Log = output, collect?: (row: InventoryRow) => void) {
+  const readPluginVersion=createPluginVersionReader();
   const knownAgents = [...new Set([...agents, ...Object.keys(data.targets ?? {})])];
   for (const agent of knownAgents) {
     let dir;
@@ -480,10 +513,12 @@ export async function list(root: string, data: Manifest, log: Log = output, coll
         label += ' [独立]';
         markContent(await snapshot(path.join(dir,ent.name)),entry.baseline);
       }
+      const pluginVersion:PluginVersionStatus|undefined=entry ? status==='installed' ? await readPluginVersion(agent,ent.name,entry) : {status:'unknown'} : undefined;
+      if(pluginVersion)label+=' [\u63d2\u4ef6\u7248\u672c: '+(pluginVersion.status==='match'?'\u4e00\u81f4':pluginVersion.status==='mismatch'?'\u4e0d\u4e00\u81f4':'\u672a\u77e5')+']';
       log(`${agent.padEnd(9)} ${ent.name.padEnd(35)} ${label}`);
       const group = entry?.sharedKey ? data.groups?.[entry.sharedKey] : undefined;
       collect?.({agent,name:ent.name,directory:path.join(dir,ent.name),source:entry?.localChanges ? undefined : entry?.source ?? undefined,historicalSource,mode:entry?.mode,owner:owner??undefined,status,detail,
-        ref:entry?.ref,commit:group?.commit ?? entry?.commit,cli:entry?.cli,sharedPath,localChanges:Boolean(entry?.source===null || entry?.localChanges)});
+        ref:entry?.ref,commit:group?.commit ?? entry?.commit,cli:entry?.cli,sharedPath,pluginVersion,localChanges:Boolean(entry?.source===null || entry?.localChanges)});
     }
     for (const [name, entry] of Object.entries(data.entries[agent] ?? {})) {
       if (!seen.has(process.platform === 'win32' ? name.toLowerCase() : name)) {
@@ -597,7 +632,9 @@ async function hasEmptyDirectories(directory:string):Promise<boolean> {
 }
 async function planRetention(root:string,next:Manifest,names:string[],backupKeys:string[],ignoreBackup?:string):Promise<RetentionPlan> {
   const {value}=await rawManifest(root);
-  const doc=prepareManifest(value===null ? {version:2,sources:{},groups:{},environments:{}} : structuredClone(environmentDocument(value)),next);
+  const previous:EnvironmentManifest=value===null ? {version:2,sources:{},groups:{},environments:{}} : environmentDocument(value);
+  const doc=prepareManifest(structuredClone(previous),next);
+  await synchronizePlatformBindings(root,previous,doc,next);
   const store=path.join(root,'skill-manager','store'),versions:RetentionPlan['versions']=[];
   await assertNoLink(path.dirname(store));await assertNoLink(store);
   let protectedTargets:Set<string>;
@@ -942,6 +979,7 @@ export async function declareLocal(root:string,name:string,input:string[],opts:C
     const previous=structuredClone(current.value);
     const doc:EnvironmentManifest=current.value===null ? {version:2,sources:{},groups:{},environments:{}} : environmentDocument(current.value);
     const {identity,selected:active}=selectedEnvironment(doc),view=await readManifest(root);
+    await includePlatformPeers(root,view,name,selected);
     const state=active ?? {identity,targets:{},entries:{}};
     const targets:Array<{agent:string;dest:string;content:Snapshot;sharedKey?:string}>=[],keys=new Set<string>();
     for(const agent of selected){
@@ -1071,6 +1109,7 @@ export async function bindRemote(root:string,name:string,source:string,input:str
     const previous=structuredClone(current.value);
     const doc:EnvironmentManifest=current.value===null ? {version:2,sources:{},groups:{},environments:{}} : environmentDocument(current.value);
     const {identity,selected:active}=selectedEnvironment(doc),view=await readManifest(root);
+    await includePlatformPeers(root,view,name,selected);
     const state=active ?? {identity,targets:{},entries:{}};
     const targets:Array<{agent:string;dest:string;entry:SkillEntry;content:Snapshot;canonical?:string}>=[],keys=new Set<string>();
     for(const agent of selected){
@@ -1163,7 +1202,9 @@ export async function bindRemote(root:string,name:string,source:string,input:str
         await verify();
         await applyPathChanges(root,view,next,operations,backup,{...opts,save:async(r,data)=>{
           const latest=await rawManifest(r);if(latest.revision!==current.revision || latest.value===null)throw Error('绑定期间清单发生变化');
-          const prepared=prepareManifest(environmentDocument(latest.value),data);data.groups=structuredClone(prepared.groups);
+          const previous=environmentDocument(latest.value),prepared=prepareManifest(structuredClone(previous),data);
+          await synchronizePlatformBindings(r,previous,prepared,data);
+          data.groups=structuredClone(prepared.groups);data.revision=foreignRevision(prepared,activeEnvironment().name);
           await save(r,prepared,latest.revision);
         }});
         if(keys.size)try {await markVersionBackupComplete(root,backup);}catch(error){log('保留无法标记的备份: '+errorMessage(error));}
@@ -1290,13 +1331,13 @@ async function verifyBatchTargets(root: string, data: Manifest, name: string, se
 
 async function saveBatchManifest(root: string, previous: Manifest, next: Manifest, save: typeof saveManifest) {
   const file=manifestPath(root);
-  const existed=await assertNoLink(file);
+  const existed=await assertNoLink(file),beforeRaw=await rawManifest(root);
   try { await save(root,next); }
   catch (error) {
     const current = await readManifest(root);
     if (!same(current,previous)) {
       if (!same(current,next)) throw Error('清单已变化，保留供检查',{cause:error});
-      if (existed) await saveManifest(root,previous);
+      if (existed) {const afterRaw=await rawManifest(root);await writeRawManifest(root,beforeRaw.value,afterRaw.revision);}
       else await fs.unlink(file);
     }
     throw error;
@@ -1645,79 +1686,47 @@ function platformLinkChanges(effects:Map<string,PathChange>) {
   return {observe,schedule,verify};
 }
 
-async function scheduleNewPlatformLink(root:string,name:string,agent:string,dest:string,canonical:string,observe:(dest:string)=>Promise<PathState>,schedule:(dest:string,after:PlannedPath)=>Promise<void>) {
-  const platformDir=path.join(root,'skill-manager','local',environmentIdentity().name);
-  for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),platformDir])await assertNoLink(parent);
-  const common=path.join(platformDir,name),own=path.join(platformDir,'.by-agent',activeEnvironment().name,agent,name);
-  const matches=(state:PathState,link:string)=>state.kind==='link' && samePhysical(path.resolve(path.dirname(link),state.target),canonical);
-  const commonState=await observe(common);
-  let middle=common;
-  if(commonState.kind!=='missing' && !matches(commonState,common)) {
-    for(const parent of [path.join(platformDir,'.by-agent'),path.join(platformDir,'.by-agent',activeEnvironment().name),path.join(platformDir,'.by-agent',activeEnvironment().name,agent)])await assertNoLink(parent);
-    const ownState=await observe(own);
-    if(ownState.kind!=='missing' && !matches(ownState,own))throw Error('Local Agent link already exists: '+own);
-    middle=own;
+async function includePlatformPeers(root:string,data:Manifest,name:string,selected:string[]) {
+  const first=getEntry(data,selected[0],name),middle=path.join(root,'skill-manager','local',environmentIdentity().name,name);
+  if(first?.mode!=='shared' || !first.sharedKey)return;
+  for(const [agent,items] of Object.entries(data.entries)) {
+    if(selected.includes(agent) || items[name]?.sharedKey!==first.sharedKey)continue;
+    try {
+      const dest=await targetPath(root,agent,name),state=await pathState(dest);
+      if(state.kind==='link' && samePhysical(path.resolve(path.dirname(dest),state.target),middle))selected.push(agent);
+    } catch { /* Unavailable registrations are not local installations. */ }
   }
+}
+
+async function scheduleNewPlatformLink(root:string,name:string,_agent:string,dest:string,canonical:string,observe:(dest:string)=>Promise<PathState>,schedule:(dest:string,after:PlannedPath)=>Promise<void>) {
+  const platformDir=path.join(root,'skill-manager','local',environmentIdentity().name),middle=path.join(platformDir,name);
+  for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),platformDir])await assertNoLink(parent);
+  const current=await observe(middle);
+  if(current.kind==='directory')throw Error('Platform skill path is not a link: '+middle);
+  if(current.kind==='link' && !samePhysical(path.resolve(path.dirname(middle),current.target),canonical))throw Error('Platform skill already has a different source or version: '+name);
   await schedule(middle,{kind:'link',target:canonical});
   await schedule(dest,{kind:'link',target:middle});
 }
 
-async function schedulePlatformSharedLink(root:string,original:Manifest,selected:string[],name:string,agent:string,dest:string,canonical:string,observe:(dest:string)=>Promise<PathState>,schedule:(dest:string,after:PlannedPath)=>Promise<void>) {
-  const before=await observe(dest);
-  if(before.kind!=='link') {await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);return;}
-  const platform=environmentIdentity().name,platformDir=path.join(root,'skill-manager','local',platform);
-  const common=path.join(platformDir,name),own=path.join(platformDir,'.by-agent',activeEnvironment().name,agent,name);
-  const target=path.resolve(path.dirname(dest),before.target);
-  if(!samePhysical(target,common) && !samePhysical(target,own)) {await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);return;}
+async function schedulePlatformSharedLink(root:string,original:Manifest,_selected:string[],name:string,agent:string,dest:string,canonical:string,observe:(dest:string)=>Promise<PathState>,schedule:(dest:string,after:PlannedPath)=>Promise<void>) {
+  const before=await observe(dest),platformDir=path.join(root,'skill-manager','local',environmentIdentity().name),middle=path.join(platformDir,name);
+  if(before.kind==='missing') {
+    const previous=getEntry(original,agent,name),existing=await observe(middle);
+    if(previous && existing.kind==='link' && samePhysical(await fs.realpath(middle),await fs.realpath(await sharedLocation(root,name,previous)))) {
+      for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),platformDir])await assertNoLink(parent);
+      await schedule(middle,{kind:'link',target:canonical});await schedule(dest,{kind:'link',target:middle});return;
+    }
+    await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);return;
+  }
+  if(before.kind!=='link' || !samePhysical(path.resolve(path.dirname(dest),before.target),middle)) {
+    await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);return;
+  }
   for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),platformDir]) {
     const stat=await assertNoLink(parent);if(!stat?.isDirectory())throw Error('Local platform directory is unavailable: '+parent);
   }
-  if(samePhysical(target,own))for(const parent of [path.join(platformDir,'.by-agent'),path.join(platformDir,'.by-agent',activeEnvironment().name),path.join(platformDir,'.by-agent',activeEnvironment().name,agent)])await assertNoLink(parent);
-  const existing=await observe(target);
-  if(existing.kind!=='link')throw Error('Local platform link is missing: '+target);
-  const previous=getEntry(original,agent,name);
-  if(!previous || !samePhysical(await fs.realpath(target),await fs.realpath(await sharedLocation(root,name,previous))))throw Error('Local platform link changed: '+target);
-  let unselected=false;
-  for(const [other,items] of Object.entries(original.entries)) {
-    if(selected.includes(other) || !items[name])continue;
-    try {
-      const peer=await targetPath(root,other,name),state=await observe(peer);
-      if(state.kind==='link' && samePhysical(path.resolve(path.dirname(peer),state.target),target))unselected=true;
-    } catch {unselected=true;}
-  }
-  const {value}=await rawManifest(root);
-  if(value!==null) {
-    const doc=environmentDocument(value),identity=activeEnvironment();
-    for(const [environment,env] of Object.entries(doc.environments)) {
-      if(environment===identity.name)continue;
-      for(const [other,items] of Object.entries(env.entries)) {
-        if(!items[name])continue;
-        const record=env.targets[other];
-        if(!record){if(samePhysical(target,common))unselected=true;continue;}
-        if(!belongsToPlatform(record,identity.platform))continue;
-        try {
-          const peer=path.join(await verifyTarget(record),name),state=await observe(peer);
-          if(state.kind==='link' && samePhysical(path.resolve(path.dirname(peer),state.target),target)) {
-            if(samePhysical(peer,dest))throw Error('Selected target is shared by another environment: '+peer);
-            unselected=true;
-          }
-        } catch(error) {
-          if(error instanceof Error && error.message.startsWith('Selected target is shared'))throw error;
-          if(samePhysical(target,common))unselected=true;
-        }
-      }
-    }
-    if(samePhysical(target,common) && Object.values(doc.unassigned?.entries??{}).some(items=>Boolean(items[name])))unselected=true;
-  }
-  if(unselected && samePhysical(target,own))throw Error('Local Agent link is shared by an unselected Agent: '+own);
-  if(samePhysical(target,common) && unselected) {
-    for(const parent of [path.join(platformDir,'.by-agent'),path.join(platformDir,'.by-agent',activeEnvironment().name),path.join(platformDir,'.by-agent',activeEnvironment().name,agent)])await assertNoLink(parent);
-    if((await observe(own)).kind!=='missing')throw Error('Local Agent link already exists: '+own);
-    await schedule(own,{kind:'link',target:canonical});
-    await schedule(dest,{kind:'link',target:own});
-  } else {
-    await schedule(target,{kind:'link',target:canonical});
-  }
+  const existing=await observe(middle),previous=getEntry(original,agent,name);
+  if(existing.kind!=='link' || !previous || !samePhysical(await fs.realpath(middle),await fs.realpath(await sharedLocation(root,name,previous))))throw Error('Local platform link changed: '+middle);
+  await schedule(middle,{kind:'link',target:canonical});
 }
 
 function pathFingerprint({stage: _stage,...state}: PlannedPath): PathState { return state; }
@@ -1943,6 +1952,7 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
   root=await fs.realpath(root);
   const run=async()=>{
     const original=await readManifest(root), entries=new Map<string,Array<{agent:string;entry:SkillEntry}>>();
+    for(const agent of selected)for(const [skill,entry] of Object.entries(original.entries[agent]??{}))if(entry.cli?.name===bin)await includePlatformPeers(root,original,skill,selected);
     const installation=await ops.locate(opts.packageName,bin);
     if (await linkedCliVersion(ops,installation)!==installation.version) throw Error('CLI 实际版本不一致');
     const alreadyInstalled=opts.version===installation.version;
@@ -2065,7 +2075,10 @@ export async function syncCliGroup(root:string,bin:string,input:string[],opts:Sy
       for(const item of retention.versions)log('更新成功后清理过期版本: '+item.group.directory);
       for(const item of retention.backups)log('更新成功后清理过期备份: '+item.name);
       if(retention.currentBackupExpires)log('更新成功后本次旧版本备份也将过期清理');
-      const result={bin,packageName:opts.packageName,previous:installation.version,version:opts.version,ref:opts.ref,commit:loaded.commit,agents:selected,names,retention:{versions:retention.versions.map(item=>item.group.directory),backups:retention.backups.map(item=>item.name),currentBackupExpires:retention.currentBackupExpires,...(retention.warning?{warning:retention.warning}:{})},...(lark?{lark:lark.summary}:{}),changes:operations.map(x=>({path:x.dest,files:changeList((x.before as Extract<PathState,{kind:'directory'}>).content,(x.after as Extract<PlannedPath,{kind:'directory'}>).content)}))};
+      const readPluginVersion=createPluginVersionReader();
+      const pluginVersions=await Promise.all([...entries].flatMap(([name,items])=>items.map(async ({agent})=>({agent,name,...await readPluginVersion(agent,name,getEntry(next,agent,name)??{source:null,ref:null})}))));
+      for(const item of pluginVersions)log(item.agent+'/'+item.name+' plugin version: '+item.status);
+      const result={bin,packageName:opts.packageName,previous:installation.version,version:opts.version,ref:opts.ref,commit:loaded.commit,agents:selected,names,pluginVersions,retention:{versions:retention.versions.map(item=>item.group.directory),backups:retention.backups.map(item=>item.name),currentBackupExpires:retention.currentBackupExpires,...(retention.warning?{warning:retention.warning}:{})},...(lark?{lark:lark.summary}:{}),changes:operations.map(x=>({path:x.dest,files:changeList((x.before as Extract<PathState,{kind:'directory'}>).content,(x.after as Extract<PlannedPath,{kind:'directory'}>).content)}))};
       opts.review?.({action:'sync-cli',root,manifest:original,selected,installation,release,rollback,result,retention,replaceLocal:opts.replaceLocal ?? false,effects:operations.map(x=>({dest:x.dest,before:x.before,after:pathFingerprint(x.after)}))});
       if (!opts.apply) return result;
       const backup=await backupState(root,original,operations.map(x=>x.dest),'sync-cli-'+bin,lark?.extras,associatedVersions);
@@ -2117,10 +2130,9 @@ async function prepareManagedLark(root:string,original:Manifest,next:Manifest,op
         let link=path.resolve(path.dirname(item.dest),item.planned.target);
         if(!samePhysical(link,canonical)){
           const platformDir=path.join(root,'skill-manager','local',environmentIdentity().name);
-          const own=path.join(platformDir,'.by-agent',activeEnvironment().name,item.agent,item.name),common=path.join(platformDir,item.name);
-          if(!samePhysical(link,common) && !samePhysical(link,own))throw Error('Unexpected platform link: '+item.agent+'/'+item.name);
+          const common=path.join(platformDir,item.name);
+          if(!samePhysical(link,common))throw Error('Unexpected platform link: '+item.agent+'/'+item.name);
           for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),platformDir])await assertNoLink(parent);
-          if(samePhysical(link,own))for(const parent of [path.join(platformDir,'.by-agent'),path.join(platformDir,'.by-agent',activeEnvironment().name),path.join(platformDir,'.by-agent',activeEnvironment().name,item.agent)])await assertNoLink(parent);
           const middle=operations.find(effect=>samePhysical(effect.dest,link))?.after ?? await pathState(link);
           if(middle.kind!=='link')throw Error('Missing platform link: '+item.agent+'/'+item.name);
           link=path.resolve(path.dirname(link),middle.target);
@@ -2154,6 +2166,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
   if (opts.cliVersion && !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(opts.cliVersion)) throw Error('CLI 版本必须是完整版本号');
   const run = async () => {
     const original=await readManifest(root);
+    if(action==='update')await includePlatformPeers(root,original,name,selected);
     const planning=structuredClone(original);
     if(action==='update')for(const agent of selected){
       const entry=getEntry(original,agent,name),dest=path.join(await agentDirectory(root,agent,original),name);
@@ -2224,7 +2237,20 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
           continue;
         }
         if (entry.mode === 'shared') {
-          entry.sharedKey=groupKey(name,entry);
+          const middle=path.join(root,'skill-manager','local',environmentIdentity().name,name);
+          for(const [other,items] of Object.entries(original.entries)) {
+            const peer=items[name];
+            if(!peer?.sharedKey || !peer.sharedDir || peer.mode!=='shared' || peer.source!==entry.source || peer.ref!==entry.ref || !same(peer.cli,entry.cli))continue;
+            try {
+              const dest=await targetPath(root,other,name),state=await pathState(dest);
+              if(state.kind!=='link' || !samePhysical(path.resolve(path.dirname(dest),state.target),middle))continue;
+              await inspectTarget(root,name,peer,dest);
+              entry.sharedKey=peer.sharedKey;entry.sharedDir=peer.sharedDir;
+              if(peer.sharedVariant)entry.sharedVariant=peer.sharedVariant;
+              break;
+            } catch { /* An unavailable peer cannot establish the local platform binding. */ }
+          }
+          entry.sharedKey??=groupKey(name,entry);
           planning.groups ??= {};
           let group=planning.groups[entry.sharedKey];
           if(!group) {
@@ -2544,7 +2570,10 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
       for(const item of retention.versions)log('更新成功后清理过期版本: '+item.group.directory);
       for(const item of retention.backups)log('更新成功后清理过期备份: '+item.name);
       if(retention.currentBackupExpires)log('更新成功后本次旧版本备份也将过期清理');
-      const result={targets,affected:[...affected].sort(),cleanupCandidates,cliUpgrade,retention:{versions:retention.versions.map(item=>item.group.directory),backups:retention.backups.map(item=>item.name),currentBackupExpires:retention.currentBackupExpires,...(retention.warning?{warning:retention.warning}:{})},...(lark?{lark:lark.summary}:{}),
+      const readPluginVersion=createPluginVersionReader();
+      const pluginVersions=action==='remove' ? [] : await Promise.all(targets.map(async target=>({agent:target.agent,...await readPluginVersion(target.agent,name,getEntry(next,target.agent,name)??{source:null,ref:null})})));
+      for(const item of pluginVersions)log(item.agent+'/'+name+' plugin version: '+item.status);
+      const result={targets,pluginVersions,affected:[...affected].sort(),cleanupCandidates,cliUpgrade,retention:{versions:retention.versions.map(item=>item.group.directory),backups:retention.backups.map(item=>item.name),currentBackupExpires:retention.currentBackupExpires,...(retention.warning?{warning:retention.warning}:{})},...(lark?{lark:lark.summary}:{}),
         changes:operations.map(({dest,before,after})=>({path:dest,from:before.kind,to:after.kind}))};
       if (!linked && !changes.size && same(next,original) && !lark) return result;
       for (const effect of operations) if (operations.some(other=>nestedPaths(other.dest,effect.dest))) throw Error('批次目标目录有嵌套关系');

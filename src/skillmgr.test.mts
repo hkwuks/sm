@@ -292,14 +292,87 @@ test('new shared installs use a platform intermediary and roll back safely',asyn
   assert.equal(await fs.realpath(remote),await fs.realpath(source));assert.equal(await fs.realpath(dest('codex')),await fs.realpath(middle));
 });
 
-test('a new shared version never redirects another agent platform link',async t=>{
+test('selected shared update keeps a single platform version without installing other agents',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  await manageBatch(root,'install','demo',['codex','claude'],{source:'first',fetch,apply:true,log:()=>{}});
+  const beforeCodex=path.resolve(await fs.readlink(dest('codex'))),beforeClaude=path.resolve(await fs.readlink(dest('claude')));
+  assert.equal(beforeCodex,beforeClaude);await fs.appendFile(path.join(source,'SKILL.md'),'version two\n');
+  const result=await manageBatch(root,'update','demo',['codex'],{fetch:async()=>({dir:source,commit:'2'.repeat(40)}),apply:true,log:()=>{}});
+  assert.ok(result.pluginVersions.every(item=>item.status==='unknown'));
+  assert.equal(path.resolve(await fs.readlink(dest('codex'))),beforeCodex);assert.equal(path.resolve(await fs.readlink(dest('claude'))),beforeClaude);
+  for(const agent of ['codex','claude'])assert.match(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/version two/);
+  await assert.rejects(fs.lstat(dest('dsh')),{code:'ENOENT'});const entries=(await readManifest(root)).entries;
+  assert.equal(entries.dsh?.demo,undefined);assert.equal(entries.codex.demo.commit,entries.claude.demo.commit);
+});
+
+test('plugin version mismatch is reported in preview and does not block a skill update',async t=>{
+  const {base,root,source,fetch,dest}=await fixture(t),previous=process.env.CLAUDE_CONFIG_DIR;
+  t.after(()=>{if(previous===undefined)delete process.env.CLAUDE_CONFIG_DIR;else process.env.CLAUDE_CONFIG_DIR=previous;});
+  const config=path.join(base,'claude-config'),install=path.join(base,'plugin'),manifest=path.join(install,'.claude-plugin');
+  await fs.mkdir(path.join(config,'plugins'),{recursive:true});await fs.mkdir(manifest,{recursive:true});await fs.mkdir(path.join(install,'skills','demo'),{recursive:true});
+  await fs.writeFile(path.join(manifest,'plugin.json'),JSON.stringify({repository:'https://github.com/example/demo.git'}));
+  await fs.writeFile(path.join(install,'skills','demo','SKILL.md'),'plugin skill');
+  await fs.writeFile(path.join(config,'plugins','installed_plugins.json'),JSON.stringify({plugins:{'demo@example':[{installPath:install,version:'1.2.3'}]}}));
+  process.env.CLAUDE_CONFIG_DIR=config;
+  await manageBatch(root,'install','demo',['claude'],{source:'example/demo',ref:'v1.2.4',fetch,apply:true,log:()=>{}});
+  await fs.appendFile(path.join(source,'SKILL.md'),'new release\n');
+  const changed=async()=>({dir:source,commit:'2'.repeat(40)}),preview=await manageBatch(root,'update','demo',['claude'],{fetch:changed,apply:false,log:()=>{}});
+  assert.equal(preview.pluginVersions[0].status,'mismatch');
+  const applied=await manageBatch(root,'update','demo',['claude'],{fetch:changed,apply:true,log:()=>{}});
+  assert.equal(applied.pluginVersions[0].status,'mismatch');assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new release/);
+});
+
+test('shared platform environment registration and links roll back after a persisted save failure',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),previous=process.env.SKM_ENV;
+  t.after(()=>{if(previous===undefined)delete process.env.SKM_ENV;else process.env.SKM_ENV=previous;});
+  for(const [environment,agent] of [['first','codex'],['second','claude']]) {
+    process.env.SKM_ENV=environment;const view=await readManifest(root),directory=path.dirname(dest(agent));
+    view.targets??={};view.targets[agent]={kind:'custom',directory,resolved:await fs.realpath(directory)};await saveManifest(root,view);
+    await manageBatch(root,'install','demo',[agent],{source:'first',fetch,apply:true,log:()=>{}});
+  }
+  process.env.SKM_ENV='first';const file=path.join(root,'skill-manager','manifest.json'),before=await fs.readFile(file,'utf8');
+  await fs.appendFile(path.join(source,'SKILL.md'),'version two\n');
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{fetch:async()=>({dir:source,commit:'2'.repeat(40)}),apply:true,log:()=>{},save:async(r,m)=>{await saveManifest(r,m);throw Error('injected persisted failure');}}),/injected persisted failure/);
+  assert.equal(await fs.readFile(file,'utf8'),before);
+  for(const agent of ['codex','claude'])assert.doesNotMatch(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/version two/);
+});
+
+test('shared-platform local declaration and binding update all linked registrations with rollback',async t=>{
+  const {root,fetch,dest}=await fixture(t),previous=process.env.SKM_ENV,file=path.join(root,'skill-manager','manifest.json');
+  t.after(()=>{if(previous===undefined)delete process.env.SKM_ENV;else process.env.SKM_ENV=previous;});
+  for(const [environment,agent] of [['first','codex'],['second','claude']]) {
+    process.env.SKM_ENV=environment;const view=await readManifest(root),directory=path.dirname(dest(agent));view.targets??={};view.targets[agent]={kind:'custom',directory,resolved:await fs.realpath(directory)};await saveManifest(root,view);
+    await manageBatch(root,'install','demo',[agent],{source:'first',fetch,apply:true,log:()=>{}});
+  }
+  process.env.SKM_ENV='first';await declareLocal(root,'demo',['codex'],{apply:true,log:()=>{}});
+  let doc=JSON.parse(await fs.readFile(file,'utf8'));assert.equal(doc.environments.first.entries.codex.demo.source,null);assert.equal(doc.environments.second.entries.claude.demo.source,null);
+  const before=await fs.readFile(file,'utf8'),old=await fs.realpath(dest('codex'));
+  const save=async(_root:string,value:unknown)=>{await fs.writeFile(file,JSON.stringify(value,null,2)+'\n');throw Error('injected after bind write');};
+  await assert.rejects(bindRemote(root,'demo','first',['codex'],{apply:true,fetch,log:()=>{},save}),/injected after bind write/);
+  assert.equal(await fs.readFile(file,'utf8'),before);assert.equal(await fs.realpath(dest('codex')),old);assert.equal(await fs.realpath(dest('claude')),old);
+  await bindRemote(root,'demo','first',['codex'],{apply:true,fetch,log:()=>{}});
+  doc=JSON.parse(await fs.readFile(file,'utf8'));assert.equal(doc.environments.first.entries.codex.demo.source,'first');assert.equal(doc.environments.second.entries.claude.demo.source,'first');
+  assert.equal(doc.environments.first.entries.codex.demo.sharedKey,doc.environments.second.entries.claude.demo.sharedKey);
+});
+
+test('new agent installation joins the current shared platform version',async t=>{
+  const {root,source,fetch,dest}=await fixture(t);
+  await manageBatch(root,'install','demo',['codex'],{source:'first',fetch,apply:true,log:()=>{}});
+  await fs.appendFile(path.join(source,'SKILL.md'),'version two\n');const updated=async()=>({dir:source,commit:'2'.repeat(40)});
+  await manageBatch(root,'update','demo',['codex'],{fetch:updated,apply:true,log:()=>{}});
+  await manageBatch(root,'install','demo',['claude'],{source:'first',fetch:updated,apply:true,log:()=>{}});
+  assert.equal(path.resolve(await fs.readlink(dest('codex'))),path.resolve(await fs.readlink(dest('claude'))));
+  assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version two/);
+});
+
+test('same-name conflicting sources do not overwrite the existing platform skill',async t=>{
   const {root,source,base,fetch,dest}=await fixture(t),second=path.join(base,'second');await fs.cp(source,second,{recursive:true});await fs.appendFile(path.join(second,'SKILL.md'),'other version\n');
   await manageBatch(root,'install','demo',['codex'],{source:'first',fetch,apply:true,log:()=>{}});
   const middle=await fs.readlink(dest('codex')),old=await fs.realpath(dest('codex'));
-  await manageBatch(root,'install','demo',['claude'],{source:'second',fetch:async()=>({dir:second,commit:'b'.repeat(40)}),apply:true,log:()=>{}});
+  await assert.rejects(manageBatch(root,'install','demo',['claude'],{source:'second',fetch:async()=>({dir:second,commit:'b'.repeat(40)}),apply:true,log:()=>{}}),/different source or version/);
   assert.equal(await fs.realpath(dest('codex')),old);assert.equal(await fs.readlink(dest('codex')),middle);
-  assert.notEqual(await fs.realpath(dest('claude')),old);assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/other version/);
-  const local=path.join(root,'skill-manager','local');assert.ok(path.resolve(await fs.readlink(dest('claude'))).startsWith(path.resolve(local)+path.sep));
+  await assert.rejects(fs.lstat(dest('claude')),{code:'ENOENT'});
 });
 
 test('shared installation resolves an alias to the configuration root',async t=>{
@@ -316,13 +389,13 @@ test('shared installation refuses a redirected local platform directory',async t
   assert.deepEqual(await fs.readdir(outside),[]);await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});
 });
 
-test('reinstalling a missing agent link during a shared fork keeps platform isolation',async t=>{
+test('reinstalling a missing link keeps a shared platform version',async t=>{
   const {root,source,fetch,dest}=await fixture(t);
   await manageBatch(root,'install','demo',['codex','claude'],{source:'first',fetch,apply:true,log:()=>{}});
-  const old=await fs.realpath(dest('claude'));await fs.unlink(dest('codex'));await fs.appendFile(path.join(source,'SKILL.md'),'new release\n');
+  await fs.unlink(dest('codex'));await fs.appendFile(path.join(source,'SKILL.md'),'new release\n');
   await manageBatch(root,'update','demo',['codex'],{fetch:async()=>({dir:source,commit:'2'.repeat(40)}),apply:true,log:()=>{}});
   const middle=path.resolve(await fs.readlink(dest('codex'))),local=path.resolve(root,'skill-manager','local');
-  assert.ok(middle.startsWith(local+path.sep));assert.equal(await fs.realpath(dest('claude')),old);assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/new release/);
+  assert.ok(middle.startsWith(local+path.sep));assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/new release/);
 });
 
 test('a foreign registration with no local target never blocks successive local updates',async t=>{
@@ -375,7 +448,7 @@ test('default shared mode links agents and updates the common content', async t 
   assert.equal(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),'local shared edit');
 });
 
-test('platform intermediate links survive forks and preserve selected Agent isolation',async t=>{
+test('platform intermediary updates installed local agents and preserves foreign links',async t=>{
   const {root,source,fetch,dest}=await fixture(t),name='demo';
   await register(root,'codex',name,'fake',{},fetch);await register(root,'claude',name,'fake',{},fetch);
   await update(root,'codex',name,{fetch,apply:true,confirm:async()=>true,log:()=>{}});
@@ -395,7 +468,7 @@ test('platform intermediate links survive forks and preserve selected Agent isol
   await assert.rejects(manageBatch(root,'update',name,['codex'],{fetch:changed,apply:true,log:()=>{},save:async(r,m)=>{await saveManifest(r,m);throw Error('rollback injection');}}),/rollback injection/);
   assert.equal(await fs.realpath(dest('codex')),old);assert.equal(await fs.realpath(dest('claude')),old);assert.equal(await fs.realpath(remote),old);
   await manageBatch(root,'update',name,['codex'],{fetch:changed,apply:true,log:()=>{}});
-  assert.notEqual(await fs.realpath(dest('codex')),old);assert.equal(await fs.realpath(dest('claude')),old);assert.equal(await fs.realpath(remote),old);
+  assert.notEqual(await fs.realpath(dest('codex')),old);assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));assert.equal(await fs.realpath(remote),old);
   const target=await fs.readlink(dest('codex'));assert.ok(path.resolve(target).startsWith(path.resolve(root,'skill-manager','local',local.identity.name)+path.sep));
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/new version/);
   await manageBatch(root,'update',name,['claude'],{fetch:changed,apply:true,log:()=>{}});
@@ -404,7 +477,7 @@ test('platform intermediate links survive forks and preserve selected Agent isol
   await fs.writeFile(path.join(source,'SKILL.md'),'---\nname: demo\ndescription: test\n---\nthird version\n');
   await manageBatch(root,'update',name,['codex'],{fetch:async()=>({dir:source,commit:'3'.repeat(40)}),apply:true,log:()=>{}});
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/third version/);
-  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new version/);assert.equal(await fs.realpath(remote),old);
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/third version/);assert.equal(await fs.realpath(remote),old);
 });
 
 test('local declaration and remote binding retain the platform intermediary',async t=>{
@@ -496,22 +569,14 @@ test('unregistered agent sharing a physical directory is correctly labeled', asy
   assert.ok(output.some(s=>s.startsWith('opencode') && s.includes('与 codex 共用目录')));
 });
 
-test('shared storage uses readable names and separates same-name sources', async t => {
-  const {root,source,fetch,dest}=await fixture(t);
-  await register(root,'codex','demo','source-one',{},fetch);
-  await register(root,'claude','demo','source-two',{},fetch);
-  await register(root,'dsh','demo','source-three',{},fetch);
+test('shared storage keeps readable names and protects against same-name sources',async t=>{
+  const {root,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo','source-one',{},fetch);await register(root,'claude','demo','source-two',{},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
-  await update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true});
-  await update(root,'dsh','demo',{fetch,apply:true,confirm:async()=>true});
-  const first=await fs.realpath(dest('codex')), second=await fs.realpath(dest('claude'));
-  assert.equal(path.basename(first),'demo');
-  assert.equal(path.basename(second),'demo-abc');
-  assert.notEqual(first,second);
-  assert.match(path.basename(await fs.realpath(dest('dsh'))),/^demo-abc-[a-f0-9]{8}$/);
-  await fs.writeFile(path.join(source,'SKILL.md'),'only first group updates');
-  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
-  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version one/);
+  assert.equal(path.basename(await fs.realpath(dest('codex'))),'demo');
+  await assert.rejects(update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true}),/different source or version/);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
+  await assert.rejects(fs.lstat(dest('claude')),{code:'ENOENT'});
 });
 
 test('unmanaged and case-insensitive directory collisions are never taken over', async t => {
@@ -536,17 +601,12 @@ test('tampered shared directory metadata and unexpected target are rejected', as
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
 });
 
-test('same skill and source with different refs use independent readable stores', async t => {
-  const {root,source,fetch,dest}=await fixture(t);
-  await register(root,'codex','demo','same-source',{ref:'v1'},fetch);
-  await register(root,'claude','demo','same-source',{ref:'v2'},fetch);
+test('same-name conflicting refs do not create separate platform links',async t=>{
+  const {root,fetch,dest}=await fixture(t);
+  await register(root,'codex','demo','same-source',{ref:'v1'},fetch);await register(root,'claude','demo','same-source',{ref:'v2'},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
-  await update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true});
-  assert.equal(path.basename(await fs.realpath(dest('codex'))),'demo');
-  assert.equal(path.basename(await fs.realpath(dest('claude'))),'demo-abc');
-  await fs.writeFile(path.join(source,'SKILL.md'),'new v1 content');
-  await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
-  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version one/);
+  await assert.rejects(update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true}),/different source or version/);
+  assert.equal(path.basename(await fs.realpath(dest('codex'))),'demo');await assert.rejects(fs.lstat(dest('claude')),{code:'ENOENT'});
 });
 
 test('conflicting group directory records cannot update another group', async t => {
@@ -554,14 +614,13 @@ test('conflicting group directory records cannot update another group', async t 
   await register(root,'codex','demo','source-one',{},fetch);
   await register(root,'claude','demo','source-two',{},fetch);
   await update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true});
-  await update(root,'claude','demo',{fetch,apply:true,confirm:async()=>true});
   const manifest=await readManifest(root);
   const a=manifest.entries.codex.demo, b=manifest.entries.claude.demo;
   assert.ok(a.sharedKey && b.sharedKey && manifest.groups);
   manifest.groups[b.sharedKey].directory=manifest.groups[a.sharedKey].directory;
   await saveManifest(root,manifest);
   await assert.rejects(update(root,'codex','demo',{fetch,apply:true,confirm:async()=>true}),/多个来源占用/);
-  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version one/);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version one/);
 });
 
 test('registered missing skills remain visible in list', async t => {
@@ -1144,7 +1203,7 @@ test('externally upgraded CLI syncs all selected shared skill references safely'
   await fs.appendFile(path.join(group,'demo','SKILL.md'),' third');
   version='3.0.0';
   await syncCliGroup(root,'demo-cli',['codex'],{source:'owner/repo',packageName:'demo-cli',version,ref:'v3',cliOps,loadGroup:async()=>({directory:group,commit:'3'.repeat(40)}),log:()=>{},apply:true});
-  assert.equal((await readManifest(root)).entries.claude.demo.cli?.version,'2.0.0');
+  assert.equal((await readManifest(root)).entries.claude.demo.cli?.version,'3.0.0');
   await syncCliGroup(root,'demo-cli',['claude'],{source:'owner/repo',packageName:'demo-cli',version,ref:'v3',cliOps,loadGroup:async()=>({directory:group,commit:'3'.repeat(40)}),log:()=>{},apply:true});
   for(const agent of ['codex','claude']) {
     assert.match(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/third/);
@@ -1272,7 +1331,7 @@ test('a multi-skill backup protects every linked version until the entire backup
   assert.equal(await backupExists(root,path.basename(backup)),false);
 });
 
-test('an update expires its own backup when its old referenced version expires',async t=>{
+test('unified update retains its current backup and removes expired old versions',async t=>{
   const {root,source,dest,base}=await fixture(t);
   let number=1,dir=source;
   const fetch:import('./types.mjs').FetchSkill=async()=>({dir,commit:String(number).repeat(40)});
@@ -1288,14 +1347,13 @@ test('an update expires its own backup when its old referenced version expires',
   }
   number=4;dir=path.join(base,'current-expiry-4');await fs.cp(source,dir,{recursive:true});await fs.appendFile(path.join(dir,'SKILL.md'),' version 4');
   const preview=await manageBatch(root,'update','demo',['claude','dsh'],{...opts,apply:false});
-  assert.equal(preview.retention.currentBackupExpires,true);
-  assert.ok(preview.retention.versions.includes(path.basename(old)));
-  const result=await manageBatch(root,'update','demo',['claude','dsh'],opts);
-  assert.equal('backupExpired' in result && result.backupExpired,true);
+  assert.equal(preview.retention.currentBackupExpires,false);
   await assert.rejects(fs.lstat(old),{code:'ENOENT'});
+  const result=await manageBatch(root,'update','demo',['claude','dsh'],opts);
+  assert.equal('backupExpired' in result,false);
   assert.ok('backup' in result);
-  assert.equal(await backupExists(root,path.basename(result.backup)),false);
-  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version 3/);
+  assert.equal(await backupExists(root,path.basename(result.backup)),true);
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/version 4/);
   assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/version 4/);
 });
 
@@ -1365,7 +1423,7 @@ test('existing unannotated versions are ordered before newly installed versions'
   assert.ok(result.groups!.old.sequence! < result.groups!.new.sequence!);
 });
 
-test('selecting one agent preserves peers for an ordinary shared update', async t => {
+test('selecting one agent updates all installed shared peers', async t => {
   const {root,source,fetch,dest}=await fixture(t);
   for (const agent of ['codex','claude']) {
     await register(root,agent,'demo','fake',{mode:'shared',log:()=>{}},fetch);
@@ -1378,8 +1436,8 @@ test('selecting one agent preserves peers for an ordinary shared update', async 
   await fs.appendFile(path.join(source,'SKILL.md'),'new content');
   await manageBatch(root,'update','demo',['codex'],{fetch,apply:true,details:false,log:()=>{}});
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/new content/);
-  assert.doesNotMatch(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new content/);
-  assert.equal(await fs.realpath(dest('claude')),original);
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new content/);
+  assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));
   assert.ok((await fs.lstat(dest('codex'))).isSymbolicLink());
   await manageBatch(root,'install','demo',['dsh'],{fetch,apply:true,details:false,log:()=>{}});
   assert.equal(await fs.realpath(dest('dsh')),await fs.realpath(dest('codex')));
@@ -1387,7 +1445,7 @@ test('selecting one agent preserves peers for an ordinary shared update', async 
   assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));
 });
 
-test('same CLI version and ref can share a revised skill without changing other agents', async t => {
+test('same CLI version and ref updates all installed shared agents', async t => {
   const {root,source,base,dest}=await fixture(t),newer=path.join(base,'revised');
   await fs.cp(source,newer,{recursive:true});await fs.appendFile(path.join(newer,'SKILL.md'),'revised skill');
   let commit='1'.repeat(40);
@@ -1403,12 +1461,12 @@ test('same CLI version and ref can share a revised skill without changing other 
   await manageBatch(root,'update','demo',['codex'],{...opts,apply:true,details:false});
   assert.ok((await fs.lstat(dest('codex'))).isSymbolicLink());
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/revised skill/);
-  assert.doesNotMatch(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/revised skill/);
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/revised skill/);
   await manageBatch(root,'update','demo',['codex','claude'],{...opts,apply:true,details:false});
   assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
 });
 
-test('selecting one agent preserves other agents sharing the old skill', async t => {
+test('selecting one agent synchronizes the shared CLI-linked skill', async t => {
   const {root,source,dest,base}=await fixture(t), newer=path.join(base,'new-skill');
   await fs.cp(source,newer,{recursive:true}); await fs.appendFile(path.join(newer,'SKILL.md'),'new skill');
   const fetch:import('./types.mjs').FetchSkill=async entry=>entry.ref==='v2' ? {dir:newer,commit:'2'.repeat(40)} : {dir:source,commit:'1'.repeat(40)};
@@ -1426,10 +1484,10 @@ test('selecting one agent preserves other agents sharing the old skill', async t
   assert.ok(previewLines.some(line=>line.includes('SKILL.md')));
   await manageBatch(root,'update','demo',['codex'],{...opts,apply:true,details:false});
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/new skill/);
-  assert.doesNotMatch(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new skill/);
-  assert.equal(await fs.realpath(dest('claude')),oldStore);
+  assert.match(await fs.readFile(path.join(dest('claude'),'SKILL.md'),'utf8'),/new skill/);
+  assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));
   assert.notEqual(await fs.realpath(dest('codex')),oldStore);
-  assert.equal((await readManifest(root)).entries.claude.demo.cli?.version,'1.0.0');
+  assert.equal((await readManifest(root)).entries.claude.demo.cli?.version,'2.0.0');
   assert.ok((await fs.lstat(dest('codex'))).isSymbolicLink());
   await manageBatch(root,'update','demo',['claude'],{...opts,apply:true,details:false});
   assert.equal(await fs.realpath(dest('claude')),await fs.realpath(dest('codex')));
@@ -1474,7 +1532,7 @@ test('linked upgrade requires explicit selection and restores both sides if the 
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/release two/);
 });
 
-test('upstream maps require the pinned commit and preserve an unselected old CLI consumer', async t => {
+test('upstream maps require the pinned commit and include all shared CLI consumers', async t => {
   const {root,source,dest,base}=await fixture(t);
   const upstream=path.join(base,'upstream'), mapped=path.join(base,'mapped');
   for (const directory of [upstream,mapped]) await fs.cp(source,directory,{recursive:true});
@@ -1499,7 +1557,8 @@ test('upstream maps require the pinned commit and preserve an unselected old CLI
   }
   await mapCli(root,'demo',{source:'owner/repo',packageName:'linked-fixture',bin:'linked-demo',version:'2.0.0',ref:'v2'},{...opts,apply:true});
   const before=await readManifest(root);
-  await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,withCli:true,apply:true}),/不兼容的旧 CLI 绑定/);
+  const one=await manageBatch(root,'update','demo',['codex'],{...opts,withCli:true,apply:false});
+  assert.deepEqual(one.targets.map(target=>target.agent).sort(),['claude','codex']);
   const available=await manageBatch(root,'update','demo',['codex','claude'],{...opts,withCli:true,apply:false});
   assert.equal(available.cliUpgrade?.commit,commit);
   const middle=path.resolve(await fs.readlink(dest('codex')));
@@ -1561,16 +1620,16 @@ test('multi-agent install, update and remove use a single preview and retain uns
   await fs.appendFile(path.join(source,'SKILL.md'),'next');
   const updateArgs=['update','demo','--agent','codex,claude'];
   const updatePlan=await run(updateArgs);
-  assert.ok(!updatePlan.details.affected.includes('dsh'));
+  assert.ok(updatePlan.details.affected.includes('dsh'));
   await apply(updateArgs);
-  assert.doesNotMatch(await fs.readFile(path.join(shared,'SKILL.md'),'utf8'),/next/);
+  assert.match(await fs.readFile(path.join(dest('dsh'),'SKILL.md'),'utf8'),/next/);
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/next/);
   assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('claude')));
-  assert.notEqual(await fs.realpath(dest('codex')),shared);
+  assert.equal(await fs.realpath(dest('codex')),await fs.realpath(dest('dsh')));
   const removeArgs=['rm','demo','--agent','codex,claude'];
   await apply(removeArgs);
   assert.ok((await readManifest(root)).entries.dsh.demo);
-  assert.equal(await fs.realpath(dest('dsh')),shared);
+  assert.match(await fs.readFile(path.join(dest('dsh'),'SKILL.md'),'utf8'),/next/);
   await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});
   await assert.rejects(fs.lstat(dest('claude')),{code:'ENOENT'});
 });
@@ -1714,7 +1773,7 @@ test('CLI group sync validates all consumers and rolls back skill trees and CLI 
   await saveManifest(root,invalid);
   await assert.rejects(syncCliGroup(root,'lark-cli',agents,opts),/无效的 skill 名称/);
   await saveManifest(root,before);
-  await assert.rejects(syncCliGroup(root,'lark-cli',['codex'],opts),/未选中/);
+  const selectedPreview=await syncCliGroup(root,'lark-cli',['codex'],{...opts,apply:false});assert.deepEqual(selectedPreview.agents.sort(),agents.sort());
   const collision=structuredClone(before);
   const directory=collision.entries.codex['lark-one'].sharedDir!;
   collision.groups!['foreign-group']={directory,baseline:null,commit:null};

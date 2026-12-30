@@ -76,7 +76,7 @@ Windows、WSL 和 Linux 分别记录 Agent 目标、已安装条目及 CLI 绑�
 
 运行 `sm env-local windows --json` 预览将本机标记为只使用 Windows；如果同时使用 Windows 和 WSL，则使用 `sm env-local windows,wsl --json`。使用 `--apply --expect PLAN_ID --json` 应用准确预览，或在终端使用 `--apply` 确认。这里标记的是系统平台，不是自定义环境名：例如标记 `windows` 后仍可使用名为 `office` 的 Windows 环境。标记只作用于当前配置副本，不删除其他环境的共享登记；配置后维护操作只针对已标记的平台。
 
-使用 `sm env-use NAME --json` 预览当前平台的持久默认环境。优先级依次为 `--env`、`SKM_ENV`、本机选择、系统默认。本机环境列表和默认选择保存在 `skill-manager/local/environments.json`，应由仓库所有者自行配置 Git 忽略规则；sm 不会创建或修改 Git 忽略文件，强制添加仍可能提交。旧选择一次迁移，原文件保留。不同 Git 副本各有标记；Windows 和 WSL 共用同一个物理目录时共享列表，但各自保存默认选择。共享安装或转为共享时，sm 为当前平台创建 `skill-manager/local/<platform>/<skill>` 中间链接。共用中间链接的 Agent 一起更新时，sm 切换中间链接，保持 Agent 链接不变；仅更新部分 Agent 或版本冲突时，sm 可使用 `local/<platform>/.by-agent/<environment>/<agent>/<skill>` 独立中间链接，保持其他 Agent 和环境的版本。
+使用 `sm env-use NAME --json` 预览当前平台的持久默认环境。优先级依次为 `--env`、`SKM_ENV`、本机选择、系统默认。本机环境列表和默认选择保存在 `skill-manager/local/environments.json`，应由仓库所有者自行配置 Git 忽略规则；sm 不会创建或修改 Git 忽略文件，强制添加仍可能提交。旧选择一次迁移，原文件保留。不同 Git 副本各有标记；Windows 和 WSL 共用同一个物理目录时共享列表，但各自保存默认选择。共享安装或转为共享时，sm 为当前平台创建 `skill-manager/local/<platform>/<skill>` 中间链接。更新时，同平台已经共享该 skill 的 Agent 一起切换版本；安装或移除只影响选定的 Agent。其他平台保留各自的版本。
 
 ```powershell
 sm envs --json
@@ -90,6 +90,8 @@ sm env-import dsh --path 'D:\Skills\dsh' --json  # 预览导入待归属 Agent
 迁移会保留不属于当前系统的旧条目和原始目标路径，标为待归属。导入只登记路径和条目，不安装 skill；完整旧清单保存在备份中。旧版 sm 无法读取迁移后的清单。不同仓库副本各有自己的文件，Git 同步由用户自行维护。
 
 更新保留最近两个已记录版本；更旧的版本只有在该 skill 的所有绑定环境都按实际记录顺序领先至少两版时才可能清理。仍被引用、已修改或无法识别的版本继续保留。维护时间按环境和 skill 记录在共享清单中；首次运行 `sm envs` 时为缺失的时间建立起点，成功安装、更新、声明本地、绑定或执行 `sm env-confirm` 只刷新当前环境。超过按 UTC 计算的三个自然月时，`sm envs` 和相关更新预览会提醒，但不会自动删除或替换其他环境，由该平台自行维护。更新预览列出待清理的版本和备份；候选内容变化时需要重新预览。
+
+插件版本状态仅供提示：只有能核实 Codex 或 Claude Code 的已安装插件、来源、skill 和版本形式的跟踪 ref 时才比较；其他 Agent 或证据不明确时显示未知。版本标签一致不代表兼容性已经验证；不一致或未知不会阻止安装或更新。
 
 ## 命令
 
@@ -242,7 +244,7 @@ sm sync lark --apply
 
 ### 联动升级 CLI 与 skill
 
-如果 CLI 已自行更新，`sm update` 会根据已核实的当前 CLI 版本映射更新 skill 和绑定，不会重新安装 CLI。只更新选中的 Agent，未选中的 Agent 保留原来的共享版本；没有匹配映射时，先核实并登记映射。同一 CLI 版本对应的 skill 映射可以通过 `sm map-cli` 预览并修订。
+如果 CLI 已自行更新，`sm update` 会根据已核实的当前 CLI 版本映射更新 skill 和绑定，不会重新安装 CLI。同平台已经共享该 skill 的 Agent 一起切换版本，不会给其他 Agent 新装；没有匹配映射时，先核实并登记映射。同一 CLI 版本对应的 skill 映射可以通过 `sm map-cli` 预览并修订。
 
 `sm update NAME --agent 'codex,claude' --json` 在核实全局 CLI 和更高版本的映射后，返回 `cliUpgrade` 提示。加 `--with-cli` 才将 CLI 升级纳入审批。要选择具体的映射版本，可再指定 `--cli-version VERSION`。
 
