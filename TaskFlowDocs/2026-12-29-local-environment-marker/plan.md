@@ -1,5 +1,5 @@
 # Plan — Store local environment and agent availability next to shared skills without com
-> Task version: v1
+> Task version: v2
 > Status: checking
 
 ## Spec Pointers
@@ -23,16 +23,54 @@
 
 - [PRD] `agent-skills:spec-driven-development` | prd.md#Requirements | identifies independent availability and storage requirements.
 - [Spec] `agent-skills:api-and-interface-design` | spec.md#Interfaces, Data Flow, and Contracts | distinguishes selection, availability, and synchronized state.
-- [Plan] `agent-skills:planning-and-task-breakdown` | plan.md#Step 1 — Implement and verify | orders confirmation, design and verification.
-- [Test] `agent-skills:test-driven-development` | plan.md#Step 1 — Implement and verify | requires cross-process and Git ignore checks.
+- [Plan] `agent-skills:planning-and-task-breakdown` | plan.md#Step 2 — Preserve platform intermediates and stop Git ignore writes | orders implementation and verification.
+- [Test] `agent-skills:test-driven-development` | plan.md#Step 2 — Preserve platform intermediates and stop Git ignore writes | requires cross-process and Git ignore checks.
 
 ## Preconditions
 
 User selected a local non-Git marker inside `skill-manager`; foreign-platform inactivity produces reminders only, without deletion or rebinding. Routed repository-docs/index.md, LICENSE, CONTRIBUTING.md, CODE_STYLE.md and CHANGELOG.md.
 
+## Version Inheritance
+
+- prd.md:5 | retained | prd.md#Goal
+- prd.md:22 | retained | prd.md#Requirements
+- prd.md:24 | retained | prd.md#Requirements
+- prd.md:25 | retained | prd.md#Requirements
+- prd.md:26 | retained | prd.md#Requirements
+- prd.md:27 | revised | prd.md#Requirements | Platform intermediates are maintained by sm; Git ignore files are owned by the repository.
+- prd.md:28 | retained | prd.md#Requirements
+- prd.md:29 | retained | prd.md#Requirements
+- prd.md:30 | revised | prd.md#Requirements | Platform intermediates are maintained by sm; Git ignore files are owned by the repository.
+- prd.md:31 | retained | prd.md#Requirements
+- prd.md:33 | retained | prd.md#Acceptance Criteria
+- prd.md:35 | retained | prd.md#Acceptance Criteria
+- prd.md:36 | retained | prd.md#Acceptance Criteria
+- prd.md:37 | retained | prd.md#Acceptance Criteria
+- prd.md:38 | retained | prd.md#Acceptance Criteria
+- prd.md:39 | revised | prd.md#Acceptance Criteria | Platform intermediates are maintained by sm; Git ignore files are owned by the repository.
+- prd.md:46 | revised | prd.md#In Scope | Platform intermediates are maintained by sm; Git ignore files are owned by the repository.
+- prd.md:50 | revised | prd.md#Out of Scope | Platform intermediates are maintained by sm; Git ignore files are owned by the repository.
+- prd.md:54 | retained | prd.md#Risks / Deferred Items
+- spec.md:4 | retained | spec.md#Architecture Boundaries and Responsibilities
+- spec.md:8 | revised | spec.md#Architecture Boundaries and Responsibilities | Platform intermediates are maintained by sm; Git ignore files are owned by the repository.
+- spec.md:16 | retained | spec.md#Project Structure / Affected Files
+- spec.md:20 | retained | spec.md#Interfaces, Data Flow, and Contracts
+- spec.md:26 | retained | spec.md#Invariants and Compatibility
+- spec.md:30 | retained | spec.md#Validation and Error Semantics
+- spec.md:34 | retained | spec.md#Code and Test Constraints
+- spec.md:38 | revised | spec.md#Design Decisions and Alternatives | Platform intermediates are maintained by sm; Git ignore files are owned by the repository.
+- plan.md:50 | retained | plan.md#Verification / Review
+- plan.md:56 | retained | plan.md#Verification / Review
+- plan.md:57 | retained | plan.md#Verification / Review
+- plan.md:58 | retained | plan.md#Verification / Review
+- plan.md:59 | retained | plan.md#Verification / Review
+- plan.md:60 | retained | plan.md#Verification / Review
+- plan.md:61 | retained | plan.md#Verification / Review
+
 ## Plan Review
 
 - Verdict: sound
+- v2 scope: preserve version isolation and rollback while maintaining the explicitly selected platform intermediates; never write Git ignore files.
 - Coverage: storage, identity, CLI selection, local availability, per-platform versions, two-version retention and three-month reminders.
 - Verifiability: isolated Git and CLI cross-process tests.
 - Layer ownership: local marker never changes shared registration on its own; synced per-skill maintenance records support reminders without changing other platforms' bindings.
@@ -41,16 +79,32 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 
 - Status: approved
 - Approved by: user
-- Approved at: 2026-12-29 17:34 +0800
-- Approved version: v1
+- Approved at: 2026-12-29 23:54 +0800
+- Approved version: v2
 - Approved scope: PRD / Spec / Plan
 
 ## Steps
 
+### Step 3 — Create platform intermediates for new shared skills
+
+- Goal: ensure new shared installations and transitions create the current platform intermediary rather than linking directly to the store.
+- Scope: audit creation and migration entry points, protect existing links and other platforms, and verify rollback.
+- Verification: isolated marked-platform installation and sharing tests, platform isolation and failure rollback, followed by applicable full checks.
+- Status: done
+
+### Step 2 — Preserve platform intermediates and stop Git ignore writes
+
+- Goal: keep Agent links stable through per-platform intermediate updates and stop sm managing ignore files.
+- Scope: shared updates, fork and rollback, selected Agent isolation, marker write, tests, bilingual documentation and changelog.
+- Verification: isolated Windows/WSL-shaped fixtures, targeted tests, full suite, typecheck and package verification.
+- Rollback: revert code without changing the user local marker or configuration.
+- Status: done
+
+
 ### Step 1 — Implement and verify
 
 - Goal: implement the user-confirmed local marker without altering shared registrations.
-- Dependencies: confirm a simple local-file/link representation; three-month inactivity now produces a reminder only. Platform links belong to the user's personal configuration rather than sm.
+- Dependencies: confirm a simple local-file/link representation; three-month inactivity now produces a reminder only. The platform links live in local configuration and are maintained by sm as clarified in Step 2 and Step 3.
 - Files: environment module, CLI, tests, documentation and changelog.
 - Implementation checklist:
   - [x] 在 `skill-manager` 内实现独立的本机环境标记，并验证 Git 默认忽略标记。
@@ -62,6 +116,7 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 - Verification: focused tests, real Git ignore check, full tests, typecheck, package checks and audit.
 - Rollback: revert code while preserving local marker and existing state.
 - Status: done
+- v1 evidence remains valid for marker selection, isolation and retention; v2 must retest the revised intermediary and ignore-file behavior.
 
 ## 仓库规则执行
 
@@ -80,6 +135,18 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 
 ## Verification / Review
 
+- 2026-12-30 Step 3: Full suite, cross-environment regression, typecheck and npm/pnpm package link verification passed; audit reports one moderate tar advisory
+
+- 2026-12-30 Step 3: full suite 205 tests: 204 passed, 1 skipped; same-Agent cross-environment CLI test passed separately; TypeScript typecheck and npm/pnpm isolated package verification with two-level link assertions passed. npm audit reports one moderate tar advisory (GHSA-4fq2-59rh-c7cw). WSL host execution was not performed.
+
+- 2026-12-30 Step 3: Cover new shared installs, sharing conversions, target moves, other platform isolation and rollback
+
+- 2026-12-30 Step 2: full suite 197 tests: 196 passed, 1 skipped; typecheck passed; npm audit: 0 vulnerabilities. Newly installed shared skills still need platform intermediary creation (Step 3). npm and pnpm package verification passed.
+
+- 2026-12-30 Step 2: Regression fixes and full suite passed; new installation intermediary creation tracked separately in Step 3
+
+- 2026-12-30 Step 2: Implement and verify platform intermediary maintenance and repository-owned Git ignore rules
+
 - 2026-12-29 Step 1: Full suite 193: 186 passed, 7 skipped; concurrent marker test passed; npm and pnpm package verification passed.
 
 - 针对性测试覆盖本地标记和 Git 忽略、单次迁移及只读预览、自定义环境名称、模拟双平台跨进程、自然月提醒、跨平台版本保留、声明本地和绑定分支的隔离与故障回滚。
@@ -91,6 +158,8 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 - 原 Lark 测试对维护操作后清单字节完全不变的断言已按新需求调整：允许维护时间更新，但仍要求其余清单保持不变。
 
 ## Change Log
+
+- Work revision: create platform intermediates for shared installs and conversions, and preserve them on target migration; Git ignore rules remain repository-owned.
 
 - 增加本机平台标记与自定义环境名称区分，避免将 `office` 等名称误判为未标记平台。
 - 发现原有本地声明和来源绑定会连带改动其他环境；对仍共享的版本进行安全分支，保持其他平台内容、链接和登记，覆盖失败回滚。
