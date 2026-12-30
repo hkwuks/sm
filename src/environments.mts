@@ -126,12 +126,6 @@ async function updateMarker(root:string,change:(data:LocalMarker)=>void) {
   const lock=path.join(dir,'.lock');
   try {await fs.mkdir(lock);}catch(error){if(error instanceof Error&&'code' in error&&error.code==='EEXIST')throw Error('本机环境配置正被其他操作使用');throw error;}
   try {
-    const ignore=path.join(dir,'.gitignore');
-    try {const stat=await fs.lstat(ignore);if(stat.isSymbolicLink()||!stat.isFile())throw Error('Git 忽略文件不安全');}
-    catch(error) {if(!missing(error))throw error;}
-    const existing=await fs.readFile(ignore,'utf8').catch(error=>{if(missing(error))return '';throw error;});
-    const rules=['/environments.json','/.env-*','/.lock/','/.gitignore'].join('\n')+'\n';
-    if(!existing.endsWith(rules))await fs.appendFile(ignore,(existing&&!existing.endsWith('\n')?'\n':'')+rules);
     const data=await readMarker(root)??{version:1,selections:{},migrated:[]};change(data);
     const file=path.join(dir,'environments.json'),temp=path.join(dir,'.env-'+crypto.randomUUID());
     try {await fs.writeFile(temp,JSON.stringify(data)+'\n',{flag:'wx',mode:0o600});await fs.rename(temp,file);}

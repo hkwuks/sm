@@ -76,7 +76,7 @@ Windows, WSL and Linux have separate Agent targets, installed entries and CLI bi
 
 Use `sm env-local windows --json` to preview marking only Windows as locally used, or `sm env-local windows,wsl --json` when both are used. Apply the exact preview with `--apply --expect PLAN_ID --json`, or confirm `--apply` interactively. The list identifies system platforms, not custom environment names: for example, a Windows environment named `office` is usable when `windows` is marked. The list is local to this checkout and does not remove other environments' shared registrations. A configured list restricts maintenance to marked platforms.
 
-Use `sm env-use NAME --json` to preview the persistent default selection for the current platform. Selection priority is `--env`, `SKM_ENV`, the local selection, then the system default. The local list and selections are stored in `skill-manager/local/environments.json`, ignored by ordinary Git operations; explicitly forcing an add can still include them. The previous selection is migrated once and its old file is left intact. Separate Git checkouts have separate local markers; Windows and WSL sharing one physical checkout share the list but keep separate platform selections.
+Use `sm env-use NAME --json` to preview the persistent default selection for the current platform. Selection priority is `--env`, `SKM_ENV`, the local selection, then the system default. The local list and selections are stored in `skill-manager/local/environments.json`, which the repository owner must exclude using their own Git ignore rules. sm does not create or modify Git ignore files; forcing an add can still include them. The previous selection is migrated once and its old file is left intact. Separate Git checkouts have separate local markers; Windows and WSL sharing one physical checkout share the list but keep separate platform selections. Shared installs and conversions create a `skill-manager/local/<platform>/<skill>` intermediary for the current platform. An update changes that intermediary for all Agents already sharing the skill on this platform; installing or removing it affects only the selected Agents. Other platforms keep their own versions.
 
 ```sh
 sm envs --json
@@ -90,6 +90,8 @@ sm env-import dsh --path /absolute/path --json  # preview importing an unassigne
 Migration keeps old entries whose paths do not match the current platform as unassigned, including their original target paths. Importing only records the chosen path and entries; it does not install skills. The full previous manifest is saved in a backup. Version 1 clients cannot use the migrated manifest. Separate repository checkouts have separate files; Git synchronization remains the user's responsibility.
 
 Updates keep the two newest tracked versions and retain older versions until every environment bound to the skill has advanced at least two tracked versions beyond them. Referenced, modified and unidentified versions remain protected. Maintenance timestamps are recorded per environment and skill in the shared manifest. The first `sm envs` observation initializes missing timestamps in that manifest; successful installation, update, local declaration, binding or `sm env-confirm` refreshes the current environment. After three UTC calendar months, `sm envs` and relevant update previews remind you; they do not delete or rebind a stale environment. The other platform maintains itself. Update previews list version and backup cleanup candidates; changed candidates require a new preview.
+
+Plugin version status is informational: Codex and Claude Code are compared only when an installed plugin, its repository, its skill and a version-like tracking ref can be verified. Other Agents or ambiguous data report unknown. Matching version labels do not prove compatibility; a mismatch or unknown result does not block installation or updates.
 
 ## Commands
 
@@ -242,7 +244,7 @@ Use the first command to preview a status-only repair. A host-approved agent can
 
 ### Upgrade a CLI and its skill together
 
-If the CLI was updated separately, `sm update` selects the verified mapping for the installed CLI and updates the skill and its binding without reinstalling the CLI. Only the selected Agents are updated; other Agents keep their existing shared version. If no matching mapping is available, verify and register one first. A verified mapping for the same CLI version can be revised with `sm map-cli` after reviewing its preview.
+If the CLI was updated separately, `sm update` selects the verified mapping for the installed CLI and updates the skill and its binding without reinstalling the CLI. All Agents already sharing that skill on the current platform follow the same version; no additional Agents are installed. If no matching mapping is available, verify and register one first. A verified mapping for the same CLI version can be revised with `sm map-cli` after reviewing its preview.
 
 `sm update NAME --agent 'codex,claude' --json` includes `cliUpgrade` when sm verifies a matching global CLI and a newer mapped release. Add `--with-cli` to include it in the approval. Use `--cli-version VERSION` with `--with-cli` to select a particular mapped version.
 
