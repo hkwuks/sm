@@ -403,6 +403,94 @@ test('updating a legacy direct store link migrates it to the platform intermedia
   assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/updated legacy/);
 });
 
+test('verified dangling shared links recover missing store content for installed peers',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),{environmentIdentity}=await import('./environments.mjs');
+  await manageBatch(root,'install','demo',['codex','claude'],{source:'first',fetch,apply:true,log:()=>{}});
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo'),store=await fs.realpath(middle);
+  const before=await readManifest(root);await fs.rm(store,{recursive:true});
+  const preview=await manageBatch(root,'update','demo',['codex'],{fetch,apply:false,log:()=>{}});
+  assert.deepEqual(new Set(preview.affected),new Set(['codex','claude']));
+  assert.deepEqual(await readManifest(root),before);await assert.rejects(fs.stat(store),{code:'ENOENT'});
+  await manageBatch(root,'update','demo',['codex'],{fetch,apply:true,log:()=>{}});
+  for(const agent of ['codex','claude']){assert.equal(await fs.realpath(dest(agent)),await fs.realpath(middle));assert.match(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/version one/);}
+});
+
+test('dangling shared links can advance to a new verified version and roll back on failure',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),{environmentIdentity}=await import('./environments.mjs');
+  await manageBatch(root,'install','demo',['codex','claude'],{source:'first',fetch,apply:true,log:()=>{}});
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo'),store=await fs.realpath(middle),oldTarget=await fs.readlink(middle),before=await readManifest(root);
+  await fs.rm(store,{recursive:true});await fs.appendFile(path.join(source,'SKILL.md'),'new version\n');
+  const newer=async()=>({dir:source,commit:'2'.repeat(40)});
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{fetch:newer,apply:true,log:()=>{},save:async()=>{throw Error('injected save failure');}}),/injected save failure/);
+  assert.deepEqual(await readManifest(root),before);assert.equal(await fs.readlink(middle),oldTarget);await assert.rejects(fs.stat(store),{code:'ENOENT'});
+  await manageBatch(root,'update','demo',['codex'],{fetch:newer,apply:true,log:()=>{}});
+  for(const agent of ['codex','claude'])assert.match(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/new version/);
+});
+
+test('dangling shared recovery preserves other platform registrations',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),{environmentIdentity}=await import('./environments.mjs');
+  await manageBatch(root,'install','demo',['codex','claude'],{source:'first',fetch,apply:true,log:()=>{}});
+  const file=path.join(root,'skill-manager','manifest.json'),doc=JSON.parse(await fs.readFile(file,'utf8')),active=environmentIdentity().name;
+  const entry=structuredClone(doc.environments[active].entries.codex.demo);
+  doc.environments.remote={identity:{name:'remote',platform:process.platform==='win32'?'linux':'win32'},targets:{},entries:{codex:{demo:entry}}};await fs.writeFile(file,JSON.stringify(doc,null,2)+'\n');
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo'),oldStore=await fs.realpath(middle);await fs.rm(oldStore,{recursive:true});
+  await fs.appendFile(path.join(source,'SKILL.md'),'new version\n');
+  await manageBatch(root,'update','demo',['codex'],{fetch:async()=>({dir:source,commit:'2'.repeat(40)}),apply:true,log:()=>{}});
+  const after=JSON.parse(await fs.readFile(file,'utf8'));assert.deepEqual(after.environments.remote.entries.codex.demo,entry);
+  for(const agent of ['codex','claude'])assert.match(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/new version/);
+});
+
+test('dangling CLI-linked skill recovers only with a verified actual-version mapping',async t=>{
+  const {root,source,dest,base}=await fixture(t),newer=path.join(base,'newer');await fs.cp(source,newer,{recursive:true});await fs.appendFile(path.join(newer,'SKILL.md'),'new CLI skill\n');
+  const fetch:import('./types.mjs').FetchSkill=async e=>e.ref==='v2'?{dir:newer,commit:'2'.repeat(40)}:{dir:source,commit:'1'.repeat(40)};
+  let version='1.0.0';const opts={fetch,getVersion:async()=>version,log:()=>{}};
+  for(const agent of ['codex','claude']){await register(root,agent,'demo','owner/repo',{mode:'shared',ref:'v1',cli:'demo-cli',cliVersion:version,getVersion:opts.getVersion,log:()=>{}},fetch);await update(root,agent,'demo',{...opts,apply:true,confirm:async()=>true});}
+  const store=await fs.realpath(dest('codex'));await fs.rm(store,{recursive:true});version='2.0.0';
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{...opts,apply:true}),/mapping|skill/i);
+  await mapCli(root,'demo',{source:'owner/repo',packageName:'demo-cli',bin:'demo-cli',version:'2.0.0',ref:'v2'},{...opts,apply:true});
+  await manageBatch(root,'update','demo',['codex'],{...opts,apply:true});
+  for(const agent of ['codex','claude']){assert.match(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/new CLI skill/);assert.equal((await readManifest(root)).entries[agent].demo.cli?.version,'2.0.0');}
+});
+
+test('sync-cli recovers a dangling shared skill without reinstalling an already upgraded CLI',async t=>{
+  const {root,source,dest,base}=await fixture(t),group=path.join(base,'group');await fs.mkdir(group);await fs.cp(source,path.join(group,'demo'),{recursive:true});await fs.appendFile(path.join(group,'demo','SKILL.md'),'cli group newer\n');
+  let version='1.0.0',writes=0;const fetch=async()=>({dir:source,commit:'1'.repeat(40)}),getVersion=async()=>version;
+  for(const agent of ['codex','claude']){await register(root,agent,'demo','owner/repo',{mode:'shared',ref:'v1',cli:'demo-cli',cliVersion:version,getVersion,log:()=>{}},fetch);await update(root,agent,'demo',{fetch,getVersion,apply:true,confirm:async()=>true,log:()=>{}});}
+  const store=await fs.realpath(dest('codex'));await fs.rm(store,{recursive:true});version='2.0.0';
+  const cliOps:import('./cli-packages.mjs').CliPackageOps={locate:async(packageName,bin)=>({manager:'pnpm',command:'pnpm',packageName,bin,version,binPath:'/prefix/demo',binDirectory:'/prefix',packageDirectory:'/prefix/pkg',registry:'https://registry.npmjs.org/'}),release:async(_i,v)=>({version:v,integrity:'sha512-test',binPath:'cli.mjs'}),version:async()=>version,install:async()=>{writes++;}};
+  await syncCliGroup(root,'demo-cli',['codex'],{source:'owner/repo',packageName:'demo-cli',version,ref:'v2',cliOps,loadGroup:async()=>({directory:group,commit:'2'.repeat(40)}),log:()=>{},apply:true});
+  for(const agent of ['codex','claude']){assert.match(await fs.readFile(path.join(dest(agent),'SKILL.md'),'utf8'),/cli group newer/);assert.equal((await readManifest(root)).entries[agent].demo.cli?.version,'2.0.0');}
+  assert.equal(writes,0);
+});
+
+test('dangling recovery rejects link changes after preview without creating store content',async t=>{
+  const {base,root,fetch}=await fixture(t),{environmentIdentity}=await import('./environments.mjs');
+  await manageBatch(root,'install','demo',['codex'],{source:'first',fetch,apply:true,log:()=>{}});
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo'),store=await fs.realpath(middle),outside=path.join(base,'outside');await fs.rm(store,{recursive:true});
+  const sync=await import('node:fs');
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{fetch,apply:true,log:()=>{},review:()=>{sync.unlinkSync(middle);sync.symlinkSync(outside,middle,process.platform==='win32'?'junction':'dir');}}));
+  assert.equal(path.resolve(await fs.readlink(middle)),path.resolve(outside));await assert.rejects(fs.stat(store),{code:'ENOENT'});
+});
+
+test('dangling recovery refuses an absent intermediary or shared-store parent',async t=>{
+  const {root,fetch}=await fixture(t),{environmentIdentity}=await import('./environments.mjs');
+  await manageBatch(root,'install','demo',['codex'],{source:'first',fetch,apply:true,log:()=>{}});
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo'),store=await fs.realpath(middle),parent=path.dirname(store);
+  await fs.rm(store,{recursive:true});await fs.unlink(middle);
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{fetch,apply:true,log:()=>{}}),/link/i);
+  await fs.symlink(store,middle,process.platform==='win32'?'junction':'dir');await fs.rmdir(parent);
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{fetch,apply:true,log:()=>{}}),/store parent/i);
+});
+
+test('dangling shared links redirected outside the registered chain cannot be repaired',async t=>{
+  const {base,root,fetch,dest}=await fixture(t),{environmentIdentity}=await import('./environments.mjs');
+  await manageBatch(root,'install','demo',['codex'],{source:'first',fetch,apply:true,log:()=>{}});
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo'),store=await fs.realpath(middle),outside=path.join(base,'outside');
+  await fs.rm(store,{recursive:true});await fs.unlink(middle);await fs.symlink(outside,middle,process.platform==='win32'?'junction':'dir');
+  await assert.rejects(manageBatch(root,'update','demo',['codex'],{fetch,apply:true,log:()=>{}}),/link|\u94fe\u63a5/i);
+  assert.equal(path.resolve(await fs.readlink(middle)),path.resolve(outside));await assert.rejects(fs.stat(store),{code:'ENOENT'});
+});
+
 test('reinstalling a missing link keeps a shared platform version',async t=>{
   const {root,source,fetch,dest}=await fixture(t);
   await manageBatch(root,'install','demo',['codex','claude'],{source:'first',fetch,apply:true,log:()=>{}});
