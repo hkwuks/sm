@@ -1,5 +1,5 @@
 # Plan — Store local environment and agent availability next to shared skills without com
-> Task version: v3
+> Task version: v4
 > Status: completed
 
 ## Spec Pointers
@@ -31,6 +31,8 @@
 User selected a local non-Git marker inside `skill-manager`; foreign-platform inactivity produces reminders only, without deletion or rebinding. Routed repository-docs/index.md, LICENSE, CONTRIBUTING.md, CODE_STYLE.md and CHANGELOG.md.
 
 ## Version Inheritance
+
+- Retain v3 contracts; v4 adds verified missing-target recovery without changing platform isolation or CLI verification.
 
 - prd.md:5 | retained | prd.md#Goal
 - prd.md:22 | retained | prd.md#Requirements
@@ -70,7 +72,7 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 ## Plan Review
 
 - Verdict: sound
-- v3 scope: one shared skill version per platform; preserve per-Agent installation registration, other-platform isolation, CLI target verification, informational Agent-plugin version status, rollback, and repository-owned Git ignore rules.
+- v4 scope: retain v3 behavior and safely recover verified dangling shared links while rejecting redirected or unverifiable paths.
 - Coverage: storage, identity, CLI selection, local availability, per-platform versions, two-version retention and three-month reminders.
 - Verifiability: isolated Git and CLI cross-process tests.
 - Layer ownership: local marker never changes shared registration on its own; synced per-skill maintenance records support reminders without changing other platforms' bindings.
@@ -79,11 +81,19 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 
 - Status: approved
 - Approved by: user
-- Approved at: 2026-12-30 10:59 +0800
-- Approved version: v3
+- Approved at: 2026-12-30 15:12 +0800
+- Approved version: v4
 - Approved scope: PRD / Spec / Plan
 
 ## Steps
+
+### Step 5 - Recover verified dangling shared links
+
+- Goal: repair missing registered store content through normal update preview and apply without weakening ownership checks.
+- Scope: shared update callers, link verification, safe transactional recovery, CLI-linked behavior and peer registrations.
+- Verification: failing-first tests for missing targets, redirects, permissions, peer agents, other platforms and rollback; typecheck, full suite and package checks.
+- Rollback: revert source while preserving user installations and retained versions.
+- Status: done
 
 ### Step 4 - Unify platform versions and report plugin compatibility
 
@@ -141,6 +151,11 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 ## Checkpoints
 
 ## Verification / Review
+
+- 2026-12-30 Step 5: Verified dangling-link recovery, CLI mapping, rollback and cross-platform isolation; full tests, typecheck and package checks passed
+
+- 2026-12-30 Step 5: `npm test` passed 222 of 223 tests, with one Windows file-symlink privilege skip, using rebuilt isolated npm, pnpm, Yarn and Bun fixtures. The first sandboxed full run had six package-manager failures, including registry connection refusals/timeouts and an unrecognized pnpm fixture; fixture setup and the full run succeeded with registry access. `npm run typecheck` and npm/pnpm `npm run verify:package` passed. `npm audit --audit-level=high` exited 0, reporting two moderate tar advisories. `npm ci` was not rerun. No actual WSL host or permission-denial simulation was exercised.
+- Step 5 review: verified missing registered targets recover only through the recorded direct or platform-intermediate link; redirects and link changes after preview reject, other-platform records remain unchanged, failure rolls back, and CLI-linked recovery still requires the actual-version mapping. Eight new tests cover these behaviors; existing fixture expectations were not changed to obtain a pass.
 
 - 2026-12-30 PR review: `npm test` passed 214 of 215 tests, with the Windows file-symlink privilege test skipped. The new legacy-link regression was observed failing before the fix and passing afterward; it covers missing intermediaries, unchanged content and a new version. `npm run typecheck`, `npm run build`, and isolated npm/pnpm `npm run verify:package` passed. `npm ci` was not repeated locally; CI runs it on Windows and Ubuntu. The dependency audit remains informational with one moderate tar finding.
 - Review checked changed filesystem transaction paths and tests against same-platform sharing, cross-platform retention, rollback and CLI version requirements; legacy direct links are converted only after their existing targets are verified.
@@ -205,3 +220,11 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 - Changes: one current platform version per shared skill, while per-Agent installation and registration remain independent; add evidence-based plugin match/mismatch/unknown and preserve necessary CLI verification.
 - Retained: platform isolation, no hardware identity, user-owned Git ignore, two-version retention, other-platform protection and three-month reminders.
 - Verification impact: prior per-Agent-version tests must be replaced with shared-version and selected-installation tests; add plugin uncertainty and stale CLI registration coverage. Prior source checkpoint: 2185d93; v2 task checkpoint: 8b81d2c.
+
+### v3 -> v4
+
+- Previous Git commit: 7dbc5148a249d3de6e47fec73e911b72165c7cc1
+- Reason: the user requested fixing rejection of a verified managed link with a missing registered store target.
+- Changes: support transactional recovery after verifying the link chain and safe source.
+- Retained: platform isolation, CLI version mapping, user data protection and rollback.
+- Verification: reproduce the reported failure and test safety guards, rollback and the complete repository checks.
