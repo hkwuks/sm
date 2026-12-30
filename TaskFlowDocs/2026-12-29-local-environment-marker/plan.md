@@ -144,7 +144,7 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 
 - 2026-12-30 Step 4: `npm test` passed 212 of 213 tests, with one Windows file-symlink privilege skip; `npm run typecheck` and isolated npm/pnpm `npm run verify:package` passed. A subsequent targeted integration test verified a plugin version mismatch is visible in preview and does not block updating. `npm audit --audit-level=high` exited 0 and reports one moderate tar vulnerability (GHSA-4fq2-59rh-c7cw and GHSA-q375-c72j-q2hj).
 - Existing per-Agent independent-version and same-OS logical-environment expectations were revised to the approved single intermediary per physical platform; the tests still check per-Agent installation, foreign-platform protection, retention, and rollback. No intermediate expected output was changed to bypass a failing product contract.
-- No real WSL host run was performed. Version metadata was aligned to the already released 0.0.16; the branch remains behind `origin/main` and needs normal integration before a future PR. No release or installation was performed.
+- No real WSL host run was performed. Version metadata was aligned to the already released 0.0.16; the branch incorporates the locally known `origin/main`; refresh its remote state before a future PR. No release or installation was performed.
 
 - 2026-12-30 Step 4: Full suite: 212 passed, 1 Windows symlink privilege skip; targeted plugin mismatch passes; typecheck and npm/pnpm package verification pass; audit: one moderate tar finding.
 
@@ -173,6 +173,8 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 - 原 Lark 测试对维护操作后清单字节完全不变的断言已按新需求调整：允许维护时间更新，但仍要求其余清单保持不变。
 
 ## Change Log
+
+- Work revision: merged the locally known `origin/main`; resolved the changelog conflict by retaining both the released 0.0.16 record and the new Unreleased entries.
 
 - Work revision: same skill name normally has one source; only explicitly requested coexistence renames one; plugin identity and version must be evidence-based.
 
