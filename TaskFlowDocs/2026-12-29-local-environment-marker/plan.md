@@ -129,7 +129,7 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 
 - CONTRIBUTING.md: 在本工作区执行 npm ci、typecheck、完整测试和隔离安装包验证；记录 audit，更新中英文 README 与 CHANGELOG。
 - CODE_STYLE.md: 保持严格 TypeScript 类型、验证路径和链接，保留用户数据并测试失败及恢复路径。
-- LICENSE: 路由索引标记缺失，不添加或修改许可文件。
+- LICENSE: GNU AGPL-3.0; the existing tracked license was read and is unchanged. Correct the routing index to reflect its presence.
 
 ## PR 资料与核验
 
@@ -141,6 +141,9 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 ## Checkpoints
 
 ## Verification / Review
+
+- 2026-12-30 PR review: `npm test` passed 214 of 215 tests, with the Windows file-symlink privilege test skipped. The new legacy-link regression was observed failing before the fix and passing afterward; it covers missing intermediaries, unchanged content and a new version. `npm run typecheck`, `npm run build`, and isolated npm/pnpm `npm run verify:package` passed. `npm ci` was not repeated locally; CI runs it on Windows and Ubuntu. The dependency audit remains informational with one moderate tar finding.
+- Review checked changed filesystem transaction paths and tests against same-platform sharing, cross-platform retention, rollback and CLI version requirements; legacy direct links are converted only after their existing targets are verified.
 
 - 2026-12-30 Step 4: `npm test` passed 212 of 213 tests, with one Windows file-symlink privilege skip; `npm run typecheck` and isolated npm/pnpm `npm run verify:package` passed. A subsequent targeted integration test verified a plugin version mismatch is visible in preview and does not block updating. `npm audit --audit-level=high` exited 0 and reports one moderate tar vulnerability (GHSA-4fq2-59rh-c7cw and GHSA-q375-c72j-q2hj).
 - Existing per-Agent independent-version and same-OS logical-environment expectations were revised to the approved single intermediary per physical platform; the tests still check per-Agent installation, foreign-platform protection, retention, and rollback. No intermediate expected output was changed to bypass a failing product contract.
@@ -173,6 +176,10 @@ User selected a local non-Git marker inside `skill-manager`; foreign-platform in
 - 原 Lark 测试对维护操作后清单字节完全不变的断言已按新需求调整：允许维护时间更新，但仍要求其余清单保持不变。
 
 ## Change Log
+
+- Work revision: corrected the repository document routing index after confirming the tracked LICENSE exists.
+
+- Work revision: review identified legacy direct-to-store links that need migration during an in-place update; add a regression and fix the shared update path.
 
 - Work revision: merged the locally known `origin/main`; resolved the changelog conflict by retaining both the released 0.0.16 record and the new Unreleased entries.
 

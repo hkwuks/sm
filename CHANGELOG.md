@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Create one shared intermediary per platform and skill, preserve per-Agent installation scope, and synchronize already-installed shared Agents during updates.
+- Create one shared intermediary per platform and skill, migrate legacy direct links during updates, preserve per-Agent installation scope, and synchronize already-installed shared Agents.
 - Leave Git ignore files to the repository owner instead of creating a local ignore file.
 - Report verified Codex and Claude plugin version labels as informational status without blocking skill updates.
 

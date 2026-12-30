@@ -807,6 +807,8 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
   if (!group || group.directory !== entry.sharedDir) throw Error('共享目录记录不一致，拒绝操作');
   if (Object.entries(data.groups ?? {}).some(([key, other]) => key !== sharedKey && validSharedDirectory(other.directory) && other.directory.toLowerCase() === group.directory.toLowerCase())) throw Error('共享目录被多个来源占用，拒绝操作');
   const stored = await snapshot(canonical), before = await inspectTarget(root, name, entry, dest);
+  const middle=path.join(root,'skill-manager','local',environmentIdentity().name,name);
+  const platformLink=before.kind==='link' && samePhysical(path.resolve(path.dirname(dest),await fs.readlink(dest)),middle);
   const storeConflict = stored === null ? group.baseline !== null : group.baseline === null || !sameSkillContent(stored, group.baseline);
   const targetConflict = before.kind === 'directory' && (entry.baseline === null || !sameSkillContent(before.content, entry.baseline));
   const refs = await linkedRefs(root, data, name, sharedKey, canonical);
@@ -833,7 +835,7 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
       log('将备份本地内容并恢复远程跟踪。');
     }
     if (before.kind !== 'link') log(`将创建共享链接: ${dest}`);
-    if (before.kind === 'link' && sameSkillContent(stored, remote) && !entry.localChanges && !storeConflict && !targetConflict) { log('无需更新。'); return; }
+    if (platformLink && sameSkillContent(stored, remote) && !entry.localChanges && !storeConflict && !targetConflict) { log('无需更新。'); return; }
     if (entry.localChanges) log('将用已预览的上游内容替换保留的本地差异；受影响内容会备份。');
     opts.review?.({dest, canonical, affected, peers, refs, before, stored, remote, commit, entry, manifest: data});
     if (!opts.apply) { log('仅预览；使用 --apply 并确认后应用。'); return; }
@@ -842,7 +844,7 @@ async function updateShared(root: string, data: Manifest, agent: string, name: s
     const {observe,schedule,verify}=platformLinkChanges(effects);
     if(!remote)throw Error('Missing remote content');
     await schedule(canonical,{kind:'directory',content:remote,stage:dir});
-    if(before.kind!=='link')await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);
+    if(!platformLink)await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);
     const nextGroup=next.groups?.[sharedKey],nextEntry=getEntry(next,agent,name);
     if(!nextGroup || !nextEntry)throw Error('Missing shared registration');
     nextGroup.baseline=remote;nextGroup.commit=commit;
@@ -1710,9 +1712,9 @@ async function scheduleNewPlatformLink(root:string,name:string,_agent:string,des
 
 async function schedulePlatformSharedLink(root:string,original:Manifest,_selected:string[],name:string,agent:string,dest:string,canonical:string,observe:(dest:string)=>Promise<PathState>,schedule:(dest:string,after:PlannedPath)=>Promise<void>) {
   const before=await observe(dest),platformDir=path.join(root,'skill-manager','local',environmentIdentity().name),middle=path.join(platformDir,name);
-  if(before.kind==='missing') {
+  if(before.kind==='missing' || (before.kind==='link' && !samePhysical(path.resolve(path.dirname(dest),before.target),middle))) {
     const previous=getEntry(original,agent,name),existing=await observe(middle);
-    if(previous && existing.kind==='link' && samePhysical(await fs.realpath(middle),await fs.realpath(await sharedLocation(root,name,previous)))) {
+    if(previous && existing.kind==='link' && samePhysical(await fs.realpath(middle),await fs.realpath(await sharedLocation(root,name,previous))) && (before.kind==='missing' || samePhysical(await fs.realpath(dest),await fs.realpath(middle)))) {
       for(const parent of [path.join(root,'skill-manager'),path.join(root,'skill-manager','local'),platformDir])await assertNoLink(parent);
       await schedule(middle,{kind:'link',target:canonical});await schedule(dest,{kind:'link',target:middle});return;
     }
@@ -2533,7 +2535,7 @@ export async function manageBatch(root: string, action: ManagedBatchAction, name
             delete next.entries[ref.agent][name].localChanges; delete next.entries[ref.agent][name].upstreamBaseline;
           }
           await schedule(canonical,installed);
-          if (before.kind !== 'link') await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);
+          if (before.kind !== 'link' || !samePhysical(path.resolve(path.dirname(dest),before.target),path.join(root,'skill-manager','local',environmentIdentity().name,name))) await scheduleNewPlatformLink(root,name,agent,dest,canonical,observe,schedule);
         } else {
           if(action==='update' && before.kind==='directory') {
             const previous=getEntry(original,agent,name);

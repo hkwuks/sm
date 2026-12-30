@@ -389,6 +389,20 @@ test('shared installation refuses a redirected local platform directory',async t
   assert.deepEqual(await fs.readdir(outside),[]);await assert.rejects(fs.lstat(dest('codex')),{code:'ENOENT'});
 });
 
+test('updating a legacy direct store link migrates it to the platform intermediary',async t=>{
+  const {root,source,fetch,dest}=await fixture(t),{environmentIdentity}=await import('./environments.mjs');
+  await manageBatch(root,'install','demo',['codex'],{source:'first',fetch,apply:true,log:()=>{}});
+  const store=await fs.realpath(dest('codex')),middle=path.join(root,'skill-manager','local',environmentIdentity().name,'demo');
+  await fs.unlink(dest('codex'));await fs.symlink(store,dest('codex'),process.platform==='win32'?'junction':'dir');await fs.unlink(middle);
+  await manageBatch(root,'update','demo',['codex'],{fetch,apply:true,log:()=>{}});
+  assert.equal(path.resolve(await fs.readlink(dest('codex'))),path.resolve(middle));
+  await fs.unlink(dest('codex'));await fs.symlink(store,dest('codex'),process.platform==='win32'?'junction':'dir');
+  await fs.appendFile(path.join(source,'SKILL.md'),'updated legacy\n');
+  await manageBatch(root,'update','demo',['codex'],{fetch:async()=>({dir:source,commit:'2'.repeat(40)}),apply:true,log:()=>{}});
+  assert.equal(path.resolve(await fs.readlink(dest('codex'))),path.resolve(middle));
+  assert.match(await fs.readFile(path.join(dest('codex'),'SKILL.md'),'utf8'),/updated legacy/);
+});
+
 test('reinstalling a missing link keeps a shared platform version',async t=>{
   const {root,source,fetch,dest}=await fixture(t);
   await manageBatch(root,'install','demo',['codex','claude'],{source:'first',fetch,apply:true,log:()=>{}});
