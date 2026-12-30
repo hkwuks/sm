@@ -1,6 +1,6 @@
 # Plan — Store local environment and agent availability next to shared skills without com
 > Task version: v3
-> Status: checking
+> Status: completed
 
 ## Spec Pointers
 
